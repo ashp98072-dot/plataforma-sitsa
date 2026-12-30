@@ -1,0 +1,382 @@
+[
+ {
+  "package_name": "vite",
+  "installed_version": "8.2.4",
+  "is_direct": false,
+  "fix_version": "8.2.5",
+  "vulnerability_id": "GHSA-p4f5-76q4-ffq7",
+  "severity": "critical",
+  "cve": "CVE-2026-140097",
+  "title": "npm: Vite: Network-exposed development server permits remote code execution"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.0",
+  "vulnerability_id": "GHSA-jxvc-9hcf-fw42",
+  "severity": "critical",
+  "cve": null,
+  "title": "npm: SQL injection in query() on multiple non-UTF-8 connection charsets"
+ },
+ {
+  "package_name": "cross-spawn",
+  "installed_version": "7.0.6",
+  "is_direct": false,
+  "fix_version": "7.1.0",
+  "vulnerability_id": "GHSA-ghv9-86vm-4v8m",
+  "severity": "critical",
+  "cve": "CVE-2026-137199",
+  "title": "npm: cross-spawn: Command injection on Windows when spawning batch files"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.25.0",
+  "vulnerability_id": "GHSA-f763-mv98-7rv9",
+  "severity": "high",
+  "cve": "CVE-2026-139877",
+  "title": "npm: mysql2: SQL injection under the server's NO_BACKSLASH_ESCAPES SQL mode"
+ },
+ {
+  "package_name": "ws",
+  "installed_version": "8.22.0",
+  "is_direct": false,
+  "fix_version": "8.23.4",
+  "vulnerability_id": "GHSA-8862-65x6-997w",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: DoS via unaborted decompression after payload limit exceeded"
+ },
+ {
+  "package_name": "ws",
+  "installed_version": "8.22.0",
+  "is_direct": false,
+  "fix_version": "8.23.4",
+  "vulnerability_id": "GHSA-25qv-j4h4-x525",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: DoS via event loop blocking when parsing WebSocket frames"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-7v27-pfr2-q832",
+  "severity": "high",
+  "cve": "CVE-2026-154799",
+  "title": "npm: Denial of service in self-hosted Next.js image optimization"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-8887-pcm3-cj28",
+  "severity": "high",
+  "cve": "CVE-2026-154800",
+  "title": "npm: Denial of service in Next.js Image Optimization via crafted TIFF image"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-88fg-wmqf-r2vf",
+  "severity": "high",
+  "cve": "CVE-2026-154801",
+  "title": "npm: Unauthenticated denial of service in Next.js automatic HEAD handling of streaming Route Handlers"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-rq6j-fh97-5944",
+  "severity": "high",
+  "cve": "CVE-2026-154808",
+  "title": "npm: Unsafe distDir exposes private build artifacts and Server Action encryption keys"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-4f2j-f7g9-g3gf",
+  "severity": "high",
+  "cve": "CVE-2026-154798",
+  "title": "npm: Platform credential disclosure via Server Action redirect chains in Next.js App Router"
+ },
+ {
+  "package_name": "ws",
+  "installed_version": "8.22.0",
+  "is_direct": false,
+  "fix_version": "8.23.2",
+  "vulnerability_id": "GHSA-w7p6-25gg-jppr",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: DoS via uncaught TypeError when parsing WebSocket frames"
+ },
+ {
+  "package_name": "ws",
+  "installed_version": "8.22.0",
+  "is_direct": false,
+  "fix_version": "8.23.2",
+  "vulnerability_id": "GHSA-rx28-c24h-x234",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: Memory exhaustion DoS via retained backing buffers"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.2",
+  "vulnerability_id": "GHSA-v93x-5vhm-8mm2",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: nestTables parsers allow a 'constructor' table name to write onto the global Object, clobbering static methods"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.2",
+  "vulnerability_id": "GHSA-g674-6p6p-289q",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: SQL injection in query() when the server lexes a different charset than mysql2 encodes (SET NAMES without session tracking, reset(), or a charset the server does not implement)"
+ },
+ {
+  "package_name": "unzipper",
+  "installed_version": "0.10.14",
+  "is_direct": false,
+  "fix_version": "0.12.5",
+  "vulnerability_id": "GHSA-2756-j7rr-9464",
+  "severity": "high",
+  "cve": "CVE-2026-59972",
+  "title": "npm: unzipper: Zip Slip Arbitrary File Write via Sibling-Prefix Path Validation Bypass"
+ },
+ {
+  "package_name": "js-yaml",
+  "installed_version": "4.3.2",
+  "is_direct": false,
+  "fix_version": "4.3.3",
+  "vulnerability_id": "GHSA-2xrw-5p2q-h55j",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: Uncontrolled Resource Consumption in js-yaml"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.0",
+  "vulnerability_id": "GHSA-mxg9-wm8p-75g7",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: mysql2 accepts forged plaintext authentication and query results before the TLS handshake completes"
+ },
+ {
+  "package_name": "cross-spawn",
+  "installed_version": "7.0.6",
+  "is_direct": false,
+  "fix_version": "7.1.1",
+  "vulnerability_id": "GHSA-w3gc-668g-rf8f",
+  "severity": "high",
+  "cve": "CVE-2026-137197",
+  "title": "npm: cross-spawn: Command injection on Windows when the command is not a plain program name or path"
+ },
+ {
+  "package_name": "cross-spawn",
+  "installed_version": "7.0.6",
+  "is_direct": false,
+  "fix_version": "7.1.0",
+  "vulnerability_id": "GHSA-m6qr-m48x-3xhh",
+  "severity": "high",
+  "cve": "CVE-2026-137198",
+  "title": "npm: cross-spawn: Argument injection on Windows via backslashes before a double quote"
+ },
+ {
+  "package_name": "ws",
+  "installed_version": "8.22.0",
+  "is_direct": false,
+  "fix_version": "8.23.0",
+  "vulnerability_id": "GHSA-37g9-w4hg-h9qr",
+  "severity": "high",
+  "cve": "CVE-2026-140009",
+  "title": "npm: ws: Memory exhaustion DoS via unbounded automatic pong responses"
+ },
+ {
+  "package_name": "flatted",
+  "installed_version": "3.4.4",
+  "is_direct": false,
+  "fix_version": "3.5.0",
+  "vulnerability_id": "GHSA-362p-2g6x-jgj9",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: Unbounded recursion DoS in flatted parse() via JSON.parse reviver walk — incomplete fix of GHSA-25h7 (revive() made iterative, reviver phase still recursive)"
+ },
+ {
+  "package_name": "flatted",
+  "installed_version": "3.4.4",
+  "is_direct": false,
+  "fix_version": "3.5.0",
+  "vulnerability_id": "GHSA-2pmx-fqfh-7m9p",
+  "severity": "high",
+  "cve": null,
+  "title": "npm: Uncaught TypeError in parse() on null index reference leads to process crash (DoS)"
+ },
+ {
+  "package_name": "zod",
+  "installed_version": "4.4.3",
+  "is_direct": true,
+  "fix_version": "4.6.6",
+  "vulnerability_id": "GHSA-mrhx-c7xc-m3w5",
+  "severity": "high",
+  "cve": "CVE-2023-54404",
+  "title": "npm: Zod can exhaust memory while validating oversized constrained collections"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-ccxq-p9j9-rxm5",
+  "severity": "moderate",
+  "cve": "CVE-2026-154807",
+  "title": "npm: Turbopack font fetching trusts compromised certificate authorities"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-v3w4-h9c5-whmh",
+  "severity": "moderate",
+  "cve": "CVE-2026-154809",
+  "title": "npm: Authorization bypass in Next.js middleware (proxy) via duplicate query parameters"
+ },
+ {
+  "package_name": "next",
+  "installed_version": "16.4.6",
+  "is_direct": true,
+  "fix_version": "16.5.2",
+  "vulnerability_id": "GHSA-v7pf-f7p7-pj9g",
+  "severity": "moderate",
+  "cve": "CVE-2026-154810",
+  "title": "npm: Cross-site scripting via cross-origin link prefetch in Next.js App Router"
+ },
+ {
+  "package_name": "semver",
+  "installed_version": "6.3.1",
+  "is_direct": false,
+  "fix_version": "6.3.2",
+  "vulnerability_id": "GHSA-rfgr-cjwv-66j6",
+  "severity": "moderate",
+  "cve": "CVE-2026-137201",
+  "title": "npm: node-semver has Regular Expression Denial of Service (ReDoS) in range parsing"
+ },
+ {
+  "package_name": "semver",
+  "installed_version": "7.8.5",
+  "is_direct": false,
+  "fix_version": "7.8.6",
+  "vulnerability_id": "GHSA-rfgr-cjwv-66j6",
+  "severity": "moderate",
+  "cve": "CVE-2026-137201",
+  "title": "npm: node-semver has Regular Expression Denial of Service (ReDoS) in range parsing"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.5",
+  "vulnerability_id": "GHSA-c6cg-h79r-5wjp",
+  "severity": "moderate",
+  "cve": null,
+  "title": "npm: Unbounded packet reassembly buffer over the compressed protocol lets a malicious MySQL server exhaust mysql2 client memory"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.3",
+  "vulnerability_id": "GHSA-c9h3-m48x-p3gh",
+  "severity": "moderate",
+  "cve": null,
+  "title": "npm: Missing packet-boundary check in readBuffer() lets length-coded strings/blobs read past the current packet into adjacent response data"
+ },
+ {
+  "package_name": "minimatch",
+  "installed_version": "10.2.6",
+  "is_direct": false,
+  "fix_version": "11.0.8",
+  "vulnerability_id": "GHSA-c859-jr93-m5j4",
+  "severity": "moderate",
+  "cve": "CVE-2026-140006",
+  "title": "npm: minimatch: minimatch.escape() output matches more or less than the literal input"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.0",
+  "vulnerability_id": "GHSA-mccj-fxgw-vqw2",
+  "severity": "moderate",
+  "cve": null,
+  "title": "npm: mysql2 3.24.6: object-form string 'false' silently enables the cleartext password plugin"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.0",
+  "vulnerability_id": "GHSA-cc6q-ch5m-cffx",
+  "severity": "moderate",
+  "cve": null,
+  "title": "npm: Rogue/MITM MySQL server recovers client plaintext password via unvalidated RSA public-key retrieval in mysql2"
+ },
+ {
+  "package_name": "minimatch",
+  "installed_version": "10.2.6",
+  "is_direct": false,
+  "fix_version": "11.0.1",
+  "vulnerability_id": "GHSA-g3hv-75wg-m249",
+  "severity": "moderate",
+  "cve": "CVE-2026-118764",
+  "title": "npm: minimatch has potential denial of service via globparts amplification"
+ },
+ {
+  "package_name": "mysql2",
+  "installed_version": "3.23.2",
+  "is_direct": true,
+  "fix_version": "3.26.4",
+  "vulnerability_id": "GHSA-c9xp-j7v3-465c",
+  "severity": "unknown",
+  "cve": null,
+  "title": "npm: MySQL server mode dispatches client commands before `authCallback` has approved the handshake"
+ },
+ {
+  "package_name": "flatted",
+  "installed_version": "3.4.4",
+  "is_direct": false,
+  "fix_version": "3.6.1",
+  "vulnerability_id": "GHSA-w3xw-5r53-33f3",
+  "severity": "unknown",
+  "cve": null,
+  "title": "npm: Unbounded recursion in Go Parse() (golang/pkg/flatted/flatted.go) allows stack exhaustion via long acyclic reference chain"
+ },
+ {
+  "package_name": "flatted",
+  "installed_version": "3.4.4",
+  "is_direct": false,
+  "fix_version": "3.5.0",
+  "vulnerability_id": "GHSA-rpvg-j7px-h4mj",
+  "severity": "unknown",
+  "cve": null,
+  "title": "npm: flatted 3.4.4: parse() still recurses on raw literal nesting, uncaught RangeError from a few KB of input (incomplete fix for GHSA-25h7-pfq9-p65f)"
+ }
+]

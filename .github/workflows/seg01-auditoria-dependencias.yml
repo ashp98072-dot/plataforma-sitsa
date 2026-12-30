@@ -31,14 +31,12 @@ jobs:
           node -e "for (const f of ['audit','audit-prod']) { const d=require(process.env.RUNNER_TEMP+'/'+f+'.json'); console.log('NPM_AUDIT',f,JSON.stringify(d.metadata?.vulnerabilities)); for (const [n,v] of Object.entries(d.vulnerabilities||{})) console.log('  ',v.severity,n,v.range,v.isDirect?'directa':'transitiva'); }"
       - name: Árbol efectivo de las dependencias clave
         run: npm ls next mysql2 vite ws cross-spawn sharp unzipper zod semver minimatch uuid 2>&1 | head -60 || true
-      - name: GitHub Advisory Database contra el lockfile de este SHA
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci/seguridad/avisos-github.mjs package-lock.json --json="$RUNNER_TEMP/avisos.json"
-      - name: GitHub Advisory Database contra el lockfile de la referencia a comparar
-        if: ${{ github.event_name == 'push' || inputs.ref_comparar != '' }}
+      - name: Regresiones del auditor
+        run: node --test scripts/ci/seguridad/auditor.test.mjs
+      - name: GitHub Advisory Database contra el lockfile de este SHA (falla con hallazgos no exceptuados) + contraste de los 38 avisos de Hostinger
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          REF="${{ inputs.ref_comparar }}"; REF="${REF:-origin/main}"; git show "$REF:package-lock.json" > "$RUNNER_TEMP/lock-ref.json"
-          node scripts/ci/seguridad/avisos-github.mjs "$RUNNER_TEMP/lock-ref.json"
+          set -euo pipefail
+          git show origin/main:package-lock.json > "$RUNNER_TEMP/lock-main.json"
+          node scripts/ci/seguridad/avisos-github.mjs package-lock.json --excepciones=scripts/ci/seguridad/excepciones.json --contraste=scripts/ci/seguridad/fixtures/hostinger-38.json --base="$RUNNER_TEMP/lock-main.json" --json="$RUNNER_TEMP/avisos.json"
