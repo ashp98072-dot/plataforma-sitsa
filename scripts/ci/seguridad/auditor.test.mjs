@@ -77,3 +77,19 @@ test("contraste con listado externo: base detectada, parche corregido", () => {
   const [m] = contrastar(entradas, new Map([["GHSA-test-0001-aaaa", aviso()]]), base, base);
   assert.equal(m.estado, "PENDIENTE");
 });
+
+test("versiones parciales del rango de GitHub (\"13.0\") se interpretan; no son falsos positivos ni se descartan", () => {
+  assert.deepEqual(analizarRango(">= 13.0, < 14.2.30"), [{ op: ">=", version: "13.0.0" }, { op: "<", version: "14.2.30" }]);
+  const p = extraerPaquetes(lock({ next: "16.5.3", "x/node_modules/next": "14.2.10" }));
+  const a = aviso({ vulnerabilities: [{ package: { name: "next" }, vulnerable_version_range: ">= 13.0, < 14.2.30", first_patched_version: "14.2.30" }] });
+  assert.deepEqual(evaluar(p, [a]).map((x) => x.instalada), ["14.2.10"]);
+  assert.equal(analizarRango(">= 13.x, < 14"), null);
+});
+
+test("sin aviso oficial: con varias líneas mayores instaladas no se da por corregido", () => {
+  const e = [{ vulnerability_id: "GHSA-sin-aviso-0001", package_name: "semver", installed_version: "7.8.5", fix_version: "7.8.6" }];
+  const parche = extraerPaquetes(lock({ semver: "7.8.6", "x/node_modules/semver": "6.3.2" }));
+  assert.equal(contrastar(e, new Map(), parche, parche)[0].estado, "SIN_VERIFICAR");
+  const uno = extraerPaquetes(lock({ semver: "7.8.6" }));
+  assert.match(contrastar(e, new Map(), uno, uno)[0].estado, /^CORREGIDO/);
+});

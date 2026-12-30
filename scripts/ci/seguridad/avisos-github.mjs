@@ -36,7 +36,12 @@ try {
     const entradas = JSON.parse(fs.readFileSync(opcion("contraste"), "utf8"));
     const base = opcion("base") ? extraerPaquetes(JSON.parse(fs.readFileSync(opcion("base"), "utf8"))) : [];
     const porGhsa = new Map();
-    for (const e of entradas) { try { porGhsa.set(e.vulnerability_id, gh(`advisories/${e.vulnerability_id}`, false)); } catch { /* sin aviso oficial localizable */ } }
+    const errores = [];
+    for (const e of entradas) {
+      try { porGhsa.set(e.vulnerability_id, gh(`advisories/${e.vulnerability_id}`, false)); continue; } catch (x) { errores.push(`${e.vulnerability_id}: directo ${String(x.stderr ?? x.message).trim().split("\n")[0].slice(0, 120)}`); }
+      try { const l = gh(`advisories?ghsa_id=${e.vulnerability_id}`); if (l[0]?.ghsa_id === e.vulnerability_id) porGhsa.set(e.vulnerability_id, l[0]); } catch { /* sigue sin aviso oficial */ }
+    }
+    for (const x of errores.filter((m) => !porGhsa.has(m.split(":")[0]))) console.log(`SIN_AVISO_OFICIAL ${x}`);
     contraste = contrastar(entradas, porGhsa, base, paquetes);
     for (const c of contraste) console.log(`CONTRASTE ${c.estado.padEnd(10)} ${c.ghsa} ${c.paquete} hostinger=${c.hostinger_instalada}->${c.hostinger_corregida} parche=[${c.versiones_parche.join(",")}] detectado_en_base=${c.detectado_en_base}`);
     const malos = contraste.filter((c) => c.estado === "PENDIENTE" || c.estado === "SIN_VERIFICAR");

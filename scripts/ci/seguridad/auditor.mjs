@@ -27,8 +27,11 @@ export function analizarRango(rango) {
   const condiciones = [];
   for (const parte of rango.split(",")) {
     const m = parte.trim().match(/^(<=|>=|<|>|=)\s*(\S+)$/);
-    if (!m || !semver.valid(m[2])) return null;
-    condiciones.push({ op: m[1], version: m[2] });
+    if (!m) return null;
+    // GitHub publica a veces versiones parciales ("13.0"): se completan a X.Y.0 / X.0.0; cualquier otra cosa es ilegible.
+    const v = /^\d+$/.test(m[2]) ? `${m[2]}.0.0` : /^\d+\.\d+$/.test(m[2]) ? `${m[2]}.0` : m[2];
+    if (!semver.valid(v)) return null;
+    condiciones.push({ op: m[1], version: v });
   }
   return condiciones.length ? condiciones : null;
 }
@@ -85,7 +88,11 @@ export function contrastar(entradas, avisosPorGhsa, paquetesBase, paquetesParche
     const antes = evalEn(paquetesBase), despues = evalEn(paquetesParche);
     const instaladasParche = paquetesParche.filter((p) => p.nombre === e.package_name).map((p) => p.version);
     let estado;
-    if (!aviso) estado = instaladasParche.every((v) => semver.valid(v) && semver.gte(v, e.fix_version) ) ? "CORREGIDO (sin aviso oficial localizable; por versión Hostinger)" : "SIN_VERIFICAR";
+    if (!aviso) {
+      // Sin aviso oficial recuperable: solo se acepta la regla por versión de Hostinger si el paquete tiene UNA sola línea mayor instalada.
+      const mayores = new Set(instaladasParche.map((v) => semver.valid(v) ? semver.major(v) : "x"));
+      estado = instaladasParche.length && mayores.size === 1 && instaladasParche.every((v) => semver.valid(v) && semver.gte(v, e.fix_version)) ? "CORREGIDO (solo por versión Hostinger)" : "SIN_VERIFICAR";
+    }
     else estado = despues.length === 0 ? "CORREGIDO" : "PENDIENTE";
     return { ghsa: e.vulnerability_id, paquete: e.package_name, hostinger_instalada: e.installed_version, hostinger_corregida: e.fix_version, detectado_en_base: aviso ? antes.length > 0 : null, versiones_parche: instaladasParche, aviso_oficial: !!aviso, estado };
   });
