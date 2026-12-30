@@ -80,12 +80,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw ("fallo: " + ($c -join ' ')) }
           }
           # Los datos sinteticos de los recorridos quedaron cargados por el instalador (sin pasos manuales)
-          $mdb = Join-Path $env:MARIADB_BIN 'mariadb.exe'
-          foreach ($q in @(@('SELECT COUNT(*) FROM empresas', 2), @('SELECT COUNT(*) FROM cont_entidades', 3), @('SELECT COUNT(*) FROM cont_monedas', 1), @('SELECT COUNT(*) FROM cont_reglas', 2), @('SELECT COUNT(*) FROM cont_cuentas_rol', 1), @('SELECT COUNT(*) FROM usuarios', 5))) {
-            $n = [int](@(& $mdb -h127.0.0.1 -P $env:PUERTO_DB -uroot -N -B hom_sintetico -e $q[0] 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\d+$' })[-1])
-            Write-Host ($q[0] + ' = ' + $n)
-            if ($n -lt $q[1]) { throw ('Semilla incompleta: ' + $q[0] + ' = ' + $n) }
-          }
+          # (la base ya esta endurecida: no se consulta con root; la repeticion idempotente del complemento prueba que la semilla completa esta en la base)
+          $ErrorActionPreference = 'Continue'
+          $comp = (& node scripts/hostinger/sembrar-complemento-financiero.mjs --sin-latido 2>&1 | Out-String)
+          $codComp = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          Write-Host $comp
+          if ($codComp -ne 0 -and $codComp -ne 4) { throw ("complemento idempotente fallo: " + $codComp) }
+          $global:LASTEXITCODE = 0
+          if ($comp -notmatch '0 elemento\(s\) nuevo\(s\), (\d+) ya exist' -or [int]$Matches[1] -lt 21) { throw "Semilla financiera incompleta: se esperaban >=21 elementos ya existentes y 0 nuevos" }
           # Reinstalar sobre la base poblada DEBE rechazarse
           & node scripts/hostinger/homologacion-servidor.mjs instalar
           if ($LASTEXITCODE -eq 0) { throw "Se permitio reinstalar sobre una base poblada" } else { $global:LASTEXITCODE = 0 }
