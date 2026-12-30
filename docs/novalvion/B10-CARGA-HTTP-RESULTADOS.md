@@ -1,6 +1,6 @@
 # B10 — Carga HTTP con 503 controlado por saturación (resultados)
 
-Estado: **IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en CI** (SHA de código `3cc9b75c`, workflow «B10 rendimiento, concurrencia y carga HTTP», run 52671686262). Referencia técnica en `next dev` sobre un runner de CI con MariaDB 11.8.9 desechable; **no** es capacidad aprobada por el negocio. A+B1 sigue **NO APROBADO**.
+Estado: **IMPLEMENTADO y VERIFICADO TÉCNICAMENTE en CI** (SHA de código `0524a816`, workflow «B10 rendimiento, concurrencia y carga HTTP», run 52676473174). Referencia técnica en `next dev` sobre un runner de CI con MariaDB 11.8.9 desechable; **no** es capacidad aprobada por el negocio. A+B1 sigue **NO APROBADO**.
 
 ## 1. Qué cambió respecto a B09
 En B09, con 100 usuarios virtuales (UV), el pool (15 conexiones, cola de 50 — límites del hosting, **sin cambios**) devolvió 189 HTTP 500 «Queue limit reached». Ahora:
@@ -15,10 +15,10 @@ En B09, con 100 usuarios virtuales (UV), el pool (15 conexiones, cola de 50 — 
 ## 2. Resultados (misma corrida, 10/25/50/100 UV, sesiones independientes)
 | UV | intentos HTTP | reintentos por saturación | 503 recibidos | operaciones con 503 final (no confirmadas) | HTTP 500 | confirmadas | repetidas idempotentes | rechazos esperados | p50/p95/p99 intento (ms) |
 |---|---|---|---|---|---|---|---|---|---|
-| 10 | 54 | 0 | 0 | 0 | 0 | 20 | 10 | 14 | 237/483/568 |
-| 25 | 135 | 0 | 0 | 0 | 0 | 50 | 25 | 35 | 563/920/1091 |
-| 50 | 270 | 0 | 0 | 0 | 0 | 100 | 50 | 70 | 1040/1806/2130 |
-| 100 | 660 | 120 | 129 | 9 | 0 | 200 | 91 | 140 | 1063/2741/3047 |
+| 10 | 54 | 0 | 0 | 0 | 0 | 20 | 10 | 14 | 327/656/795 |
+| 25 | 135 | 0 | 0 | 0 | 0 | 50 | 25 | 35 | 761/1389/1575 |
+| 50 | 270 | 0 | 0 | 0 | 0 | 100 | 50 | 70 | 1326/2625/2960 |
+| 100 | 738 | 198 | 229 | 31 | 0 | 197 | 72 | 140 | 1614/4479/4809 |
 
 Lectura:
 - **HTTP 500: 0 en todos los niveles.** Ningún error 500 por saturación.

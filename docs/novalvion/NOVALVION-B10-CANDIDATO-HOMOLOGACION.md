@@ -6,7 +6,7 @@
 | Dato | Valor |
 |---|---|
 | Rama | `claude/novalvion-b10-estabilizacion-final` |
-| **SHA de código (instalar ESTE)** | `112f833d0d38c517a3d93baa4f5cf8991bc310a7` (abreviado `112f833d`) |
+| **SHA de código (instalar ESTE)** | `0524a81653a4fd6d1fda9bfdc1dc936c4a16e5cc` (abreviado `0524a816`) |
 | Commits posteriores | solo documentación (`docs/novalvion/`); no cambian código ni scripts |
 | Esquema sellado | 368 tablas, 181 triggers, 655 FK; huella `1b4139344e39e12b…` (difiere de B09 porque el trigger `trg_mon_emp_upd` de A03 ahora protege también ID y fecha de creación) |
 | Candidatos congelados | `791eec50…` y `d608ef27`: **no se tocan** |
@@ -38,7 +38,7 @@ Ajuste la unidad/ruta si lo necesita, pero **no** apunte a carpetas ni puertos d
 ## 5. Instalación completa (copiar y pegar en PowerShell 5.1)
 ```powershell
 $ErrorActionPreference = 'Stop'
-$sha  = '112f833d0d38c517a3d93baa4f5cf8991bc310a7'
+$sha  = '0524a81653a4fd6d1fda9bfdc1dc936c4a16e5cc'
 $raiz = 'D:\Novalvion\B10'
 $bin  = "$raiz\mariadb\mariadb-11.8.9-winx64\bin"
 
@@ -105,7 +105,7 @@ Ver sección 10 (identificadores de ejecución). Alcance de lo verificado:
 - Integración amplia (todos los recorridos consolidados y guardas); CxC; homologación Hostinger (ZIP verificado, build de producción desde el ZIP, sello, aislamiento, respaldo/restauración); paquete; carga HTTP B10 a 10/25/50/100 UV con **0 HTTP 500**.
 - Guardas intactas: FEL-2A, FACT-2 (sin FEL), triggers de inmutabilidad, `esLaboratorioTx`. El job `historial-completo-compras` de la integración amplia sigue **rojo POR DISEÑO** (no se oculta ni se omite).
 
-## 10. Ejecuciones de CI sobre el SHA `112f833d`
+## 10. Ejecuciones de CI sobre el SHA `0524a816`
 (ver tabla al final de este documento, completada al cierre de las corridas)
 
 ## 11. No verificado / pendiente
