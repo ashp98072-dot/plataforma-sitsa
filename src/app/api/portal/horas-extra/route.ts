@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
@@ -14,7 +13,7 @@ import {
  * sesión del colaborador, nunca de query/body — así nadie puede registrar
  * horas a nombre de otro supervisor cambiando un id.
  */
-async function GET_b10() {
+export async function GET() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -36,7 +35,7 @@ const schema = z.object({
   motivo: z.string().max(500).optional(),
 });
 
-async function POST_b10(req: Request) {
+export async function POST(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -63,6 +62,3 @@ async function POST_b10(req: Request) {
   }
   return NextResponse.json({ ok: true, mensaje: r.mensaje, id: r.id });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

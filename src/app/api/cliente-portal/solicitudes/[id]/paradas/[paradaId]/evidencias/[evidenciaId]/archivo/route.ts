@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import { requireClienteSession } from "@/lib/tms/cliente-portal-guard";
@@ -18,7 +17,7 @@ type Ctx = { params: Promise<{ id: string; paradaId: string; evidenciaId: string
  * NUNCA se expone en ningún JSON, solo se resuelve server-side a partir
  * de un id de evidencia ya autorizado.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -59,5 +58,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Archivo no encontrado." }, { status: 404 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms, requireTenantRutas } from "@/lib/tenant";
 import { crearRuta, listarRutas, sugerirCodigoRuta } from "@/lib/tms/cliente-rutas";
@@ -26,7 +25,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * incluye inactivas) sigue exigiendo ÚNICAMENTE rutas:ver O tms:ver —
  * programacion:ver nunca destapa esa vista completa.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const url = new URL(req.url);
   const clienteIdRaw = url.searchParams.get("clienteId");
@@ -72,7 +71,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
  * motivo.") + un mapa `campos` para que el frontend resalte el input
  * exacto (respuestaErrorValidacion, @/lib/validacion-http).
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRutas(slug, "crear");
   if (guard.error) return guard.error;
@@ -97,6 +96,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

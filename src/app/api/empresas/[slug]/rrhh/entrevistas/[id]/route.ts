@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -42,7 +41,7 @@ const patchSchema = z.object({
   notas: z.string().nullable().optional(),
 });
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver");
   if (guard.error) return guard.error;
@@ -62,7 +61,7 @@ async function GET_b10(_req: Request, ctx: Ctx) {
  * PATCH /api/empresas/[slug]/rrhh/entrevistas/[id]
  * Reprogramar, reasignar entrevistador, cancelar, o marcar estado/resultado.
  */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "editar");
   if (guard.error) return guard.error;
@@ -87,7 +86,7 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
 /**
  * DELETE /api/empresas/[slug]/rrhh/entrevistas/[id]
  */
-async function DELETE_b10(req: Request, ctx: Ctx) {
+export async function DELETE(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "editar");
   if (guard.error) return guard.error;
@@ -103,7 +102,3 @@ async function DELETE_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);
-export const DELETE = protegerSaturacion(DELETE_b10);

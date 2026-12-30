@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { listarSolicitudesClienteInterno } from "@/lib/tms/solicitudes-cliente-operaciones";
@@ -12,7 +11,7 @@ import { listarSolicitudesClienteInterno } from "@/lib/tms/solicitudes-cliente-o
  * clientes) — nunca por clienteId de sesión, porque esto NO es el
  * Portal del Cliente.
  */
-async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -35,5 +34,3 @@ async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> })
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

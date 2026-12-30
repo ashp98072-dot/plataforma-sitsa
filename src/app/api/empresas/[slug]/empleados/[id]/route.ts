@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import {
@@ -77,7 +76,7 @@ function toInput(
   };
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "ver");
   if (guard.error) return guard.error;
@@ -95,7 +94,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
   return NextResponse.json({ empleado: emp, historial, supervisores });
 }
 
-async function PUT_b10(req: Request, ctx: Ctx) {
+export async function PUT(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "editar");
   if (guard.error) return guard.error;
@@ -232,7 +231,7 @@ async function PUT_b10(req: Request, ctx: Ctx) {
   return NextResponse.json({ mensaje: "Empleado actualizado." });
 }
 
-async function DELETE_b10(_req: Request, ctx: Ctx) {
+export async function DELETE(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "eliminar");
   if (guard.error) return guard.error;
@@ -248,7 +247,3 @@ async function DELETE_b10(_req: Request, ctx: Ctx) {
     { status: 409 },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PUT = protegerSaturacion(PUT_b10);
-export const DELETE = protegerSaturacion(DELETE_b10);

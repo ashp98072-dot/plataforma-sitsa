@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { RowDataPacket } from "mysql2";
@@ -84,7 +83,7 @@ function parseRepuestos(raw: unknown): string[] {
   return [];
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -172,7 +171,7 @@ function diasEntre(a: string | null, b: string | null): number | null {
   return Math.max(0, Math.round(ms / 86400000));
 }
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -575,7 +574,7 @@ const patchSchema = schema.extend({
 });
 
 /** Editar un servicio existente (+ adjuntos nuevos opcionales). */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   let g = await requireTenantFlota(slug, "flota_servicios", "editar");
   if (g.error) g = await requireTenantFlota(slug, "flota_servicios", "crear");
@@ -784,7 +783,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
     }${subidos.length ? ` ${subidos.length} archivo(s) nuevo(s).` : ""}`,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { getPool } from "@/lib/db";
@@ -15,7 +14,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * Solo lectura; misma visibilidad que el listado de viajes (programacion:ver o tms:ver). La empresa sale de la sesión; un viaje
  * de otra empresa es 404. No expone costos, cargos ni datos de otros módulos.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -44,5 +43,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

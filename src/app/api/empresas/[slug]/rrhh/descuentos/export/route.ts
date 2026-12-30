@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -56,7 +55,7 @@ function ajustar(ws: ExcelJS.Worksheet, widths: number[]) {
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: widths.length } };
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "descuentos", "ver");
   if (guard.error) return guard.error;
@@ -182,5 +181,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

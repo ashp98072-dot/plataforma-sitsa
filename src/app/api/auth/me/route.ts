@@ -1,11 +1,10 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-guard";
 import { empresasParaUsuario } from "@/lib/empresas";
 import { permisosEfectivos } from "@/lib/permisos";
 import type { RolGlobal } from "@/lib/roles";
 
-async function GET_b10() {
+export async function GET() {
   const guard = await requireSession();
   if (guard.error) return guard.error;
   const [empresas, permisos] = await Promise.all([
@@ -18,5 +17,3 @@ async function GET_b10() {
   ]);
   return NextResponse.json({ user: guard.user, empresas, permisos });
 }
-
-export const GET = protegerSaturacion(GET_b10);

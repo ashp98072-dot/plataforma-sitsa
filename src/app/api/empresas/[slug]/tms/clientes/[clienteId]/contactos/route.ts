@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -46,7 +45,7 @@ function proyectarOperativo(c: ContactoCliente) {
   };
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireTenantCatalogoOperativoCliente(slug);
   if (guard.error) return guard.error;
@@ -103,7 +102,7 @@ const schema = z.object({
  * cliente con el mismo email o teléfono — nunca bloquea por nombre
  * solo, y el caller puede confirmar reenviando `forzar: true`.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -143,6 +142,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

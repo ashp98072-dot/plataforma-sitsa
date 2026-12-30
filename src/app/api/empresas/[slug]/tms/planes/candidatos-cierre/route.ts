@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViajesCerrar } from "@/lib/tenant";
 import { puedeCerrarManualmente, puedeCerrarNormalmente } from "@/lib/tms/cierre-viaje-shared";
@@ -24,7 +23,7 @@ const ESTADOS_COBRO: EstadoFinancieroFactura[] = ["Sin pagos", "Pago parcial", "
  * Mismo permiso que el cierre (viajes_cerrar:editar), empresa SIEMPRE de la sesión — nunca del cliente.
  * Respuesta mínima: solo ids/conteos, sin exponer cliente/piloto/tarifa/facturación de los viajes candidatos.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViajesCerrar(slug, "editar");
   if (guard.error) return guard.error;
@@ -89,5 +88,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

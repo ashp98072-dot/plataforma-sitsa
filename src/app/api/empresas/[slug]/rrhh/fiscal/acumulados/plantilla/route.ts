@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { cargarEmpleadosPlantilla, generarPlantillaAcumulados } from "@/lib/rrhh/fiscal-importacion";
@@ -12,7 +11,7 @@ export const runtime = "nodejs";
  * GET — plantilla .xlsx de acumulados fiscales iniciales, prellenada con los empleados Activos y Bajas relevantes de la empresa
  * de la SESIÓN (código, DPI, nombre, ejercicio). Solo lectura: no crea nada en BD. Permiso: RRHH · configuracion · ver.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "configuracion", "ver");
   if (guard.error) return guard.error;
@@ -34,5 +33,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar la plantilla." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

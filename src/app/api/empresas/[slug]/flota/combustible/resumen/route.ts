@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { resumenIntegrado } from "@/lib/flota/cb2/resumen-mensual";
 import { NextResponse } from "next/server";
 import { requireTenantFlotaCombustible } from "@/lib/tenant";
@@ -16,7 +15,7 @@ import { codigoSeguroResumen } from "@/lib/flota/cb2/resumen-error";
  * "ver") — es un reporte de lectura, no requiere el permiso de "editar"
  * que sí exige aprobar/rechazar.
  */
-async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlotaCombustible(slug, "ver");
   if (guard.error) return guard.error;
@@ -44,5 +43,3 @@ async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string }> })
     return NextResponse.json({ error: "No se pudo cargar el resumen completo. Vuelve a intentar o contacta a soporte." }, { status: 500, headers: { "Cache-Control": "private, no-store" } });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

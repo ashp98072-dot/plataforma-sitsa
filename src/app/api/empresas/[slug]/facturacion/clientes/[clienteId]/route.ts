@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { obtenerCliente } from "@/lib/clientes/repository";
@@ -18,7 +17,7 @@ import { RETENCIONES_IVA_PERMITIDAS } from "@/lib/facturacion/lineas-factura";
 
 type Ctx = { params: Promise<{ slug: string; clienteId: string }> };
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireFacturacionConfig(slug, "ver_requisitos");
   if (guard.error) return guard.error;
@@ -56,7 +55,7 @@ const schema = z.object({
   retencionIvaPct: z.union([z.literal(0), z.literal(15), z.literal(30)]).optional(),
 });
 
-async function PUT_b10(req: Request, ctx: Ctx) {
+export async function PUT(req: Request, ctx: Ctx) {
   const { slug, clienteId } = await ctx.params;
   const guard = await requireFacturacionConfig(slug, "editar_requisitos");
   if (guard.error) return guard.error;
@@ -94,6 +93,3 @@ async function PUT_b10(req: Request, ctx: Ctx) {
     completadoPct: r.completadoPct,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PUT = protegerSaturacion(PUT_b10);

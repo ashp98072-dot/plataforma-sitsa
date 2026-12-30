@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { obtenerRangoPeriodo } from "@/lib/rrhh/periodos";
@@ -14,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Las fechas sugeridas son solo eso: el usuario las confirma o ajusta antes
  * de guardar; lo que se persiste sigue siendo fechaInicio/fechaFin reales.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "planillas", "ver");
   if (guard.error) return guard.error;
@@ -60,5 +59,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

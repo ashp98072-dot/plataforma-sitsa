@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { obtenerReporteViajePorId } from "@/lib/tms/reportes-viajes";
@@ -7,7 +6,7 @@ import { reporteViajePdf } from "@/lib/tms/reporte-viaje-pdf";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
 /** TMS-REPORTES-1 (Fase K) — expediente individual del viaje en PDF. */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -31,5 +30,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

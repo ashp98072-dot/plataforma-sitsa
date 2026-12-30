@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -6,7 +5,7 @@ import { obtenerEntrevista } from "@/lib/rrhh/entrevistas";
 import { agregarComentario, listarUsuariosReclutamiento, obtenerSeguimiento, reemplazarResponsables } from "@/lib/rrhh/reclutamiento-seguimiento";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver"); if (guard.error) return guard.error;
   const id = Number(raw); const entrevista = await obtenerEntrevista(guard.empresa.id, id);
@@ -19,7 +18,7 @@ const schema = z.discriminatedUnion("accion", [
   z.object({ accion: z.literal("responsables"), usuarioIds: z.array(z.number().int().positive()).max(20) }),
   z.object({ accion: z.literal("comentar"), comentario: z.string().trim().min(1).max(5000) }),
 ]);
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "editar"); if (guard.error) return guard.error;
   const id = Number(raw); const parsed = schema.safeParse(await req.json());
@@ -30,6 +29,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ mensaje: parsed.data.accion === "responsables" ? "Responsables actualizados." : "Seguimiento registrado." });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : "No se pudo actualizar." }, { status: 400 }); }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { ErrorCB2 } from "@/lib/flota/cb2/model";
 import { unidadesTmsVisibles } from "@/lib/tms/unidad-canonica-catalogo";
 import { resolverUnidadTms } from "@/lib/tms/unidad-canonica";
@@ -33,7 +32,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * (plan-form.tsx) NUNCA lo llama — solo lo usa la página TMS
  * (crearClienteRapido en tms/page.tsx).
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -157,7 +156,7 @@ const schema = z.discriminatedUnion("kind", [
   }),
 ]);
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -218,6 +217,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   );
   return NextResponse.json({ id: r.insertId, mensaje: "Personal creado." });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

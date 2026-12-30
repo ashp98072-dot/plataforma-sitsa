@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { resumenCargosDePlanes } from "@/lib/tms/cargos-adicionales";
@@ -13,7 +12,7 @@ const MAX_IDS = 500;
  * Ajustes rápidos, en UNA consulta (sin N+1). Solo lectura; misma visibilidad que el listado de viajes. La empresa sale de la
  * sesión: un id de otra empresa simplemente no devuelve nada.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -32,5 +31,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

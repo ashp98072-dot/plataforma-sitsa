@@ -1,8 +1,5 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { responderEmpresas } from "@/lib/reportes-semanales/http";
 
-async function GET_b10() {
+export async function GET() {
   return responderEmpresas();
 }
-
-export const GET = protegerSaturacion(GET_b10);

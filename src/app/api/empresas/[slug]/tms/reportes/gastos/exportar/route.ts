@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantGastos } from "@/lib/tenant";
 import {
@@ -119,7 +118,7 @@ function periodoTexto(fechaDesde?: string, fechaHasta?: string): string {
   return `${fechaDesde ? formatearFechaVisible(fechaDesde) : "Inicio"} a ${fechaHasta ? formatearFechaVisible(fechaHasta) : "Hoy"}`;
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -293,5 +292,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { diasCalendarioInclusivos, RangoVacacionesInvalido, validarDiasCalculados } from "@/lib/rrhh/vacaciones-calendario";
 import { z } from "zod";
@@ -50,7 +49,7 @@ async function historialSeguro(lectura: ReturnType<typeof crearLecturaVacaciones
   }
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "ver");
   if (guard.error) return guard.error;
@@ -113,7 +112,7 @@ const schema = z.object({
   decision: z.object({ huella: z.string().length(64), motivo: z.string().max(500) }).optional(),
 });
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "crear");
   if (guard.error) return guard.error;
@@ -177,6 +176,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     diasHabiles: dias,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

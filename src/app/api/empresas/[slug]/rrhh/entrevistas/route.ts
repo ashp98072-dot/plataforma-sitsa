@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -39,7 +38,7 @@ const crearSchema = z.object({
  * Devuelve todas las entrevistas de ese mes calendario (para el calendario de RRHH).
  * Si no se pasan anio/mes, usa el mes actual.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver");
   if (guard.error) return guard.error;
@@ -60,7 +59,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
  * POST /api/empresas/[slug]/rrhh/entrevistas
  * Programa una nueva entrevista.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "editar");
   if (guard.error) return guard.error;
@@ -98,6 +97,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje, id: r.id });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

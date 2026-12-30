@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 
 import { registrarAuditoria } from "@/lib/auditoria";
@@ -88,7 +87,7 @@ function resumirEstados(
  * src/lib/flota/combustible-conciliacion-consultas.ts para el detalle de
  * la agregación (sin N+1) y el límite de 100 resultados.
  */
-async function GET_b10(
+export async function GET(
   _req: Request,
   ctx: Ctx,
 ) {
@@ -142,7 +141,7 @@ async function GET_b10(
  *
  * Solamente compara y persiste el resultado para revisión de Operaciones.
  */
-async function POST_b10(
+export async function POST(
   req: Request,
   ctx: Ctx,
 ) {
@@ -551,6 +550,3 @@ async function POST_b10(
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

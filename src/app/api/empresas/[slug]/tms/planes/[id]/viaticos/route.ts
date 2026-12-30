@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { listarViaticosDePlan } from "@/lib/tms/viaticos";
@@ -20,7 +19,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * Viáticos (src/app/e/[slug]/viaticos/), que sí las expone vía
  * /tms/viaticos/control.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms");
   if (guard.error) return guard.error;
@@ -36,5 +35,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

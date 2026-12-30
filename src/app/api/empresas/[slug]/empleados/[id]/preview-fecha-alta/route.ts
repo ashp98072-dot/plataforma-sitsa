@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -13,7 +12,7 @@ const schema = z.object({ fechaAlta: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
  * períodos de vacaciones (períodos actuales y resultantes, días consumidos que se conservan, saldo antes/después) y los BLOQUEOS que impedirían
  * guardar. SOLO LECTURA. La empresa sale del slug/sesión. Permiso: RRHH · Empleados · editar (el mismo que guardar la ficha).
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "editar");
   if (guard.error) return guard.error;
@@ -30,5 +29,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo calcular la vista previa." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

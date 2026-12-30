@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireClientesOFacturacion } from "@/lib/clientes/acceso";
 import { exportarClientesExcel, exportarClientesPdf } from "@/lib/clientes/export";
@@ -6,7 +5,7 @@ import { listarClientes } from "@/lib/clientes/repository";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireClientesOFacturacion(slug, "clientes");
   if (guard.error) return guard.error;
@@ -32,5 +31,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

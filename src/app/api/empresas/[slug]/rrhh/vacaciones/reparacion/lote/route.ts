@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -18,7 +17,7 @@ const schema = z.object({
  * transacción (re-valida todo bajo FOR UPDATE y exige que la huella coincida con la vista previa). Un bloqueo/cambio/error en uno no afecta a los
  * demás. Solo con confirmación explícita (`confirmar: true`). Permiso: RRHH · Vacaciones · editar.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -32,5 +31,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo ejecutar el lote." }, { status: 500 });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

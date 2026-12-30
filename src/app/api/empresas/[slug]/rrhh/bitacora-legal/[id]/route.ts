@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { eliminarEntradaBitacoraLegal } from "@/lib/rrhh/bitacora-legal";
@@ -10,7 +9,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * La bitácora legal es un registro histórico: a propósito no hay PATCH de
  * edición de contenido, solo eliminar (para corregir un error de captura).
  */
-async function DELETE_b10(_req: Request, ctx: Ctx) {
+export async function DELETE(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "bitacora_legal", "editar");
   if (guard.error) return guard.error;
@@ -26,5 +25,3 @@ async function DELETE_b10(_req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
-
-export const DELETE = protegerSaturacion(DELETE_b10);

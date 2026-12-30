@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -19,7 +18,7 @@ async function incidenciaDeEmpresa(
   return rows.length > 0;
 }
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhhAny(
     slug,
@@ -48,7 +47,7 @@ async function GET_b10(_req: Request, ctx: Ctx) {
   }
 }
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   let guard = await requireTenantRrhhAny(
     slug,
@@ -101,6 +100,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

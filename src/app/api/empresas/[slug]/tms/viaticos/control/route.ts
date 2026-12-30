@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosAny } from "@/lib/tenant";
 import { listarViaticosControl, type EstadoViatico } from "@/lib/tms/viaticos";
@@ -37,7 +36,7 @@ const ESTADOS: EstadoViatico[] = ["PROGRAMADO", "AUTORIZADO", "RECHAZADO", "ENTR
  * `viaticos_pagar:ver` JAMÁS recibe esos campos, ni siquiera en la
  * respuesta cruda (no es solo ocultarlos en la UI).
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViaticosAny(slug, "ver");
   if (guard.error) return guard.error;
@@ -78,5 +77,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     puedeComprobantes,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

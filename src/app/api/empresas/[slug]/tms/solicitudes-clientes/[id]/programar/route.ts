@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion } from "@/lib/tenant";
@@ -17,7 +16,7 @@ const schema = z.object({ version: z.number().int().nonnegative(), vehiculoSolic
  * programarSolicitud() — esta ruta solo traduce guard + body + status
  * HTTP.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "crear");
   if (guard.error) return guard.error;
@@ -46,5 +45,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     mensaje: "Solicitud programada correctamente.",
   });
 }
-
-export const POST = protegerSaturacion(POST_b10);

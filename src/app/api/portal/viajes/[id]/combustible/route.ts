@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 
@@ -57,7 +56,7 @@ async function contextoParticipante(ctx: Ctx) {
   return { session, viajeId, participacion };
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { session, viajeId, participacion } = await contextoParticipante(ctx);
   if (!session) return NextResponse.json({ error: "No autenticado." }, { status: 401 });
   if (!participacion) {
@@ -90,9 +89,6 @@ async function GET_b10(req: Request, ctx: Ctx) {
 }
 
 /** Captura retirada. GET mantiene consultas y evidencias históricas. */
-async function POST_b10() {
+export async function POST() {
   return NextResponse.json({ error: "La captura de combustible se realiza desde Operaciones." }, { status: 410 });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

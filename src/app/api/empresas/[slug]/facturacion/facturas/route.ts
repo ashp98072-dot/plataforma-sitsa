@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { registrarAccesoRespuesta } from "@/lib/contabilidad/acceso-log";
 import { z } from "zod";
@@ -32,7 +31,7 @@ const crearSchema = z.object({
 });
 
 /** FACT-1 — lectura: facturacion:ver. Nunca requiere tms:ver. */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -66,7 +65,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
 }
 
 /** Crea SIEMPRE como Borrador. facturacion:crear. */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "crear");
   if (guard.error) return guard.error;
@@ -109,6 +108,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ id: resultado.facturaId, mensaje: "Factura creada como Borrador." }, { status: 201 });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

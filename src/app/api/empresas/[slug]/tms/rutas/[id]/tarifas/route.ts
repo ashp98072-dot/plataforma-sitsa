@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRutas } from "@/lib/tenant";
 import { listarHistorialTarifas, obtenerRuta } from "@/lib/tms/cliente-rutas";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * editar/borrar desde aquí — este endpoint es GET únicamente, el
  * historial es append-only (registrarCambioTarifaTx en cliente-rutas.ts).
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRutas(slug, "ver");
   if (guard.error) return guard.error;
@@ -28,5 +27,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
   const historial = await listarHistorialTarifas(guard.empresa.id, rutaId);
   return NextResponse.json({ historial }, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const GET = protegerSaturacion(GET_b10);

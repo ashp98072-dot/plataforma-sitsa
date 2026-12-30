@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFlota } from "@/lib/tenant";
 import {
@@ -9,7 +8,7 @@ import { buscarPlanesParaSalida } from "@/lib/tms/planes-salida";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Planes TMS del día que coinciden con piloto y/o placa. */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_piloto", "ver");
   if (guard.error) return guard.error;
@@ -32,5 +31,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     sugerido: planes.length === 1 ? planes[0] : null,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

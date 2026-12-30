@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -14,7 +13,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "planillas", "ver");
   if (guard.error) return guard.error;
@@ -134,5 +133,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

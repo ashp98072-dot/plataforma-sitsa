@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
@@ -6,7 +5,7 @@ import { libroACsv, libroCompras, libroVentas } from "@/lib/contabilidad/libros-
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 /** Consulta de libros fiscales (formato interno sintético; NO es ASISTE LIBROS). Empresa y usuario salen de la sesión; compras exige `?entidad=` validada. */
-async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; libro: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string; libro: string }> }) {
   const { slug, libro } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad");
   if (guard.error) { guard.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return guard.error; }
@@ -26,5 +25,3 @@ async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; libr
     return NextResponse.json({ error: "No se pudo generar el libro." }, { status: 500, headers: NO_STORE });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

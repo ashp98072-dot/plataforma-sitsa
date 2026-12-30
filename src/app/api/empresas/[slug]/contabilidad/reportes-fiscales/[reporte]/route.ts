@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
@@ -8,7 +7,7 @@ import { libroACsv } from "@/lib/contabilidad/libros-fiscales";
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const REPORTES = ["ventas", "compras", "iva", "retenciones", "conciliacion"] as const;
 /** Reportes fiscales internos por entidad (MIL-ACEL-08 §7). Empresa y usuario salen de la sesión; la entidad se valida y exige autorización fiscal de consulta. NO es ASISTE LIBROS. */
-async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; reporte: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string; reporte: string }> }) {
   const { slug, reporte } = await ctx.params;
   const guard = await requireTenantModulo(slug, "contabilidad");
   if (guard.error) { guard.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return guard.error; }
@@ -37,5 +36,3 @@ async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; repo
     return NextResponse.json({ error: "No se pudo generar el reporte." }, { status: 500, headers: NO_STORE });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

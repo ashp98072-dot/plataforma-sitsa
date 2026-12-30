@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { cambiarPasswordColaborador } from "@/lib/rrhh/colaborador-auth";
@@ -13,7 +12,7 @@ const schema = z.object({
   passwordNueva: z.string().min(6),
 });
 
-async function POST_b10(request: Request) {
+export async function POST(request: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "Sesión inválida." }, { status: 401 });
@@ -49,5 +48,3 @@ async function POST_b10(request: Request) {
 
   return NextResponse.json({ ok: true, redirect: "/portal" });
 }
-
-export const POST = protegerSaturacion(POST_b10);

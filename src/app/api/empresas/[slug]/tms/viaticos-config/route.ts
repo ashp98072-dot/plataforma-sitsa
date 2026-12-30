@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantModulo, requireTenantProgramacionOTms } from "@/lib/tenant";
@@ -18,7 +17,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * solo hace GET aquí — el PUT solo lo usa ViaticosConfigPanel (tms/page.tsx).
  * Lectura ≠ administración.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -35,7 +34,7 @@ const schema = z.object({
   montoDefecto: z.number().nonnegative(),
 });
 
-async function PUT_b10(req: Request, ctx: Ctx) {
+export async function PUT(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -52,6 +51,3 @@ async function PUT_b10(req: Request, ctx: Ctx) {
   );
   return NextResponse.json({ mensaje: "Viático predeterminado actualizado." });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PUT = protegerSaturacion(PUT_b10);

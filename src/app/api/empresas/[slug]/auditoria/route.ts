@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { listarAuditoria } from "@/lib/auditoria";
 import { requireTenant, requireTenantModulo } from "@/lib/tenant";
@@ -9,7 +8,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Bitácora de acciones (TMS, flota, etc.).
  * TMS: Operaciones / Admin. Piloto no ve bitácora.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const url = new URL(req.url);
   const modulo = (url.searchParams.get("modulo") ?? "").trim() || undefined;
@@ -46,5 +45,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ auditoria: filas });
 }
-
-export const GET = protegerSaturacion(GET_b10);

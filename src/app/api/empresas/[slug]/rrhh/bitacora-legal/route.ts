@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -21,7 +20,7 @@ const crearSchema = z.object({
  * ?empleadoId=123 -> filtra a un solo empleado (ficha individual).
  * ?tipo=Despido -> filtra por tipo.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "bitacora_legal", "ver");
   if (guard.error) return guard.error;
@@ -53,7 +52,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
  * POST /api/empresas/[slug]/rrhh/bitacora-legal
  * Registra una nueva entrada en la bitácora legal.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "bitacora_legal", "editar");
   if (guard.error) return guard.error;
@@ -79,6 +78,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje, id: r.id });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

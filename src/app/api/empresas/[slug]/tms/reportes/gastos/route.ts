@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantGastos } from "@/lib/tenant";
 import {
@@ -11,7 +10,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -28,5 +27,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
   const resultado = await obtenerReporteGastosPorTipo(guard.empresa.id, tipo as TipoReporteGastos, filtros);
   return NextResponse.json(resultado, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const GET = protegerSaturacion(GET_b10);

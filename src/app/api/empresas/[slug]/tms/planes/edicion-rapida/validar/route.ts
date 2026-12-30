@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacion } from "@/lib/tenant";
 import { validarEdicionRapidaSchema } from "@/lib/tms/edicion-rapida-schema";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * SIEMPRE de la sesión: el cuerpo (esquema estricto) no acepta `empresaId`. Responde 200 con el resultado por fila
  * (`ok` = ninguna fila en error); 400 solo si el cuerpo es inválido.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "editar");
   if (guard.error) return guard.error;
@@ -30,5 +29,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   const resultado = await validarEdicionRapida(guard.empresa.id, parsed.data);
   return NextResponse.json(resultado, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const POST = protegerSaturacion(POST_b10);

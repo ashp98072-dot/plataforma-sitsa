@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { obtenerEmpleado } from "@/lib/rrhh/empleados";
@@ -7,7 +6,7 @@ import { borrarUpload, guardarUpload } from "@/lib/uploads";
 import { MAX_FOTO_EMPLEADO, respuestaFotoEmpleado, tipoFotoEmpleado } from "@/lib/rrhh/foto-empleado";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "ver");
   if (guard.error) return guard.error;
@@ -21,7 +20,7 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar la fotografía." }, { status: 500 });
   }
 }
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   // Mismos permisos que los documentos del expediente existente.
   let guard = await requireTenantRrhh(slug, "empleados", "editar");
@@ -56,6 +55,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo guardar la fotografía. Puedes intentarlo nuevamente." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { listarAuditoriaPlan } from "@/lib/auditoria";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * (programacion:ver O tms:ver) — no se crea un permiso ni una tabla
  * nuevos.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -28,5 +27,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

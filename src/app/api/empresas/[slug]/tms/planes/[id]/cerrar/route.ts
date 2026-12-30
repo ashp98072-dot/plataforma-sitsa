@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesCerrar } from "@/lib/tenant";
@@ -31,7 +30,7 @@ const bodySchema = z.object({
  * Facturador tampoco lo tienen por defecto — ver
  * src/lib/permisos-shared.ts.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantViajesCerrar(slug, "editar");
   if (guard.error) return guard.error;
@@ -72,5 +71,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: "Viaje cerrado." });
 }
-
-export const POST = protegerSaturacion(POST_b10);

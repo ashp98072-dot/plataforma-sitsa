@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRutas } from "@/lib/tenant";
 import { actualizarRuta, obtenerRuta } from "@/lib/tms/cliente-rutas";
@@ -14,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * OPS-5.2a: permiso propio `rutas` (con fallback a `tms` por
  * compatibilidad histórica) — ver requireTenantRutas en tenant.ts.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRutas(slug, "ver");
   if (guard.error) return guard.error;
@@ -38,7 +37,7 @@ async function GET_b10(_req: Request, ctx: Ctx) {
  * RUTAS-TARIFARIO-HISTORIAL-1 (§10/§11) — mismo criterio que el POST:
  * error de validación por campo, nunca "Datos inválidos." genérico.
  */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRutas(slug, "editar");
   if (guard.error) return guard.error;
@@ -69,6 +68,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);

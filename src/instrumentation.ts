@@ -3,6 +3,10 @@ export async function register() {
     const { loadRuntimeEnv } = await import("./lib/load-env");
     loadRuntimeEnv();
 
+    // B10 P0 — saturación del pool de conexiones → HTTP 503 + Retry-After (central; no toca las rutas). Solo 500 por saturación acreditada; 401/403 y demás no se transforman.
+    const { instalarProteccionSaturacionHttp } = await import("./lib/saturacion-http");
+    instalarProteccionSaturacionHttp();
+
     // Falla rápido y con un mensaje claro si AUTH_SECRET no está bien
     // configurado, en vez de arrancar y degradar silenciosamente a un
     // secreto inseguro conocido públicamente (ver src/lib/auth-secret.ts).

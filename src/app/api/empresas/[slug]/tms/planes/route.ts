@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { resolverUnidadTms,resolverUnidadTmsTx } from "@/lib/tms/unidad-canonica";
 import { ErrorCB2 } from "@/lib/flota/cb2/model";
 
@@ -236,7 +235,7 @@ async function auxiliaresDePlanes(
   return map;
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Corrección de matriz de permisos: este GET alimenta tanto el tablero
   // de Programación como la tabla de solo lectura de TMS — acepta
@@ -714,7 +713,7 @@ function actorFondos(session: { id: number; nombre?: string | null; username: st
   return { usuarioId: session.id, nombre: session.nombre || session.username, username: session.username };
 }
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Corrección de matriz de permisos: crear un viaje es una acción propia
   // de Programación — ya no basta con "tms:editar" genérico.
@@ -1592,7 +1591,7 @@ async function patchTipoViaje(
   return NextResponse.json({ mensaje: "Plan actualizado.", id: d.id, ...(fondosTipo?.advertencia ? { advertenciaFondos: fondosTipo.advertencia } : {}) });
 }
 
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Corrección de matriz de permisos: editar un viaje es una acción propia
   // de Programación — ya no basta con "tms:editar" genérico.
@@ -2604,7 +2603,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ mensaje: "Plan actualizado.", advertencias, ...(fondos?.advertencia ? { advertenciaFondos: fondos.advertencia } : {}) });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);

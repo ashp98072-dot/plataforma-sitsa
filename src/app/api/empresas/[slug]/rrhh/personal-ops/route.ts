@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { query } from "@/lib/db";
@@ -27,7 +26,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Programación exactamente en el escenario que OPS-1/OPS-3 quisieron
  * habilitar (programacion:* independiente de tms:*).
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   // Un solo requireTenant (antes se hacía 2× si TMS fallaba y caía a RRHH).
   const guard = await requireTenant(slug);
@@ -153,5 +152,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

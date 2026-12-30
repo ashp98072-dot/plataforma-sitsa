@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { listarOcupacionProgramacionIntervalo, ventanaProgramacionSegura } from "@/lib/tms/disponibilidad-programacion-intervalos";
@@ -26,7 +25,7 @@ const REGRESO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/;
  * termina justo cuando empieza la consulta no ocupa. `excluirPlanId` excluye
  * el plan que se está editando. El contrato de respuesta no cambia.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -65,5 +64,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession } from "@/lib/api-guard";
@@ -14,7 +13,7 @@ const schema = z.object({
 const headers = { "Cache-Control": "private, no-store" };
 
 /** Operación manual exclusiva de Admin. No hay GET, scheduler ni invocación al importar/build. */
-async function POST_b10(req: Request) {
+export async function POST(req: Request) {
   const guard = await requireSession();
   if (guard.error) return guard.error;
   if (guard.user.rol !== "Admin") {
@@ -45,5 +44,3 @@ async function POST_b10(req: Request) {
     return NextResponse.json({ error: "No se completó la inicialización. Revisa el log y verifica pendientes antes de reintentar." }, { status: 500, headers });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

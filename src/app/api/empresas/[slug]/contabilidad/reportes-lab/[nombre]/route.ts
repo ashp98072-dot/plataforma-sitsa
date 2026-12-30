@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantModulo } from "@/lib/tenant";
 import { AccesoContable, ambitoDesdeRequest } from "@/lib/contabilidad/ambito";
@@ -12,7 +11,7 @@ import { conciliacionCarteraContable } from "@/lib/contabilidad/cxc/conciliacion
 
 /** MIL-CONSOL-02 Bloque B — reportes de conciliación auxiliar-vs-Mayor (solo lectura, B1 consulta): `anticipos-clientes` y `cartera-mayor`. */
 const PARAMS = ["entidad", "hasta", "desde", "cliente", "formato", "corte", "granularidad", "periodos"];
-async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; nombre: string }> }): Promise<NextResponse> {
+export async function GET(req: Request, ctx: { params: Promise<{ slug: string; nombre: string }> }): Promise<NextResponse> {
   const { slug, nombre } = await ctx.params;
   const g = await requireTenantModulo(slug, "contabilidad", false);
   if (g.error) { g.error.headers.set("Cache-Control", NO_STORE["Cache-Control"]); return g.error as NextResponse; }
@@ -54,5 +53,3 @@ async function GET_b10(req: Request, ctx: { params: Promise<{ slug: string; nomb
     throw new AccesoContable("Reporte no encontrado.", 404);
   } catch (err) { return manejarError(err, "reportes-lab"); }
 }
-
-export const GET = protegerSaturacion(GET_b10);

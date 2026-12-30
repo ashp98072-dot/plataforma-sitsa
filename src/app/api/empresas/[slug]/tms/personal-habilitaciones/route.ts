@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { query } from "@/lib/db";
@@ -30,7 +29,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * activar, cambiar estado, desactivar) con un solo verbo, sobre la UNIQUE KEY real (empresa_id,
  * empleado_id, rol).
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", false);
   if (guard.error) return guard.error;
@@ -67,7 +66,7 @@ const PutSchema = z.object({
   estado: z.enum(ESTADOS_HABILITACION).nullable(),
 });
 
-async function PUT_b10(req: Request, ctx: Ctx) {
+export async function PUT(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantModulo(slug, "tms", true);
   if (guard.error) return guard.error;
@@ -89,6 +88,3 @@ async function PUT_b10(req: Request, ctx: Ctx) {
 
   return NextResponse.json({ ok: true });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PUT = protegerSaturacion(PUT_b10);

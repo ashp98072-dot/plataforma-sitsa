@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacion } from "@/lib/tenant";
 import { confirmarLote } from "@/lib/tms/programacion-lote";
@@ -11,7 +10,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * POST: crea el lote COMPLETO o nada (revalida todo bajo el candado por empresa). Permiso `programacion:crear`;
  * la empresa y el usuario salen SIEMPRE de la sesión (el cuerpo no acepta empresa_id).
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "crear");
   if (guard.error) return guard.error;
@@ -25,5 +24,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   if (!r.ok) return NextResponse.json({ error: r.error, erroresPorFila: r.erroresPorFila, ...(r.requiereRevalidar ? { requiereRevalidar: true } : {}) }, { status: r.status });
   return NextResponse.json({ creados: r.planIds.length, planIds: r.planIds, codigos: r.codigos }, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const POST = protegerSaturacion(POST_b10);

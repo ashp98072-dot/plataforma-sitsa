@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosComprobantes } from "@/lib/tenant";
 import { comprobanteAutorizacionesExcel } from "@/lib/tms/viaticos-comprobante-excel";
@@ -16,7 +15,7 @@ const TIPOS_VALIDOS = new Set(["DIA", "SEMANA", "MES"]);
  * requireTenantViaticosComprobantes; NO se amplía a viaticos_pagar (este comprobante no incluye datos
  * bancarios, ver viaticos-comprobante-filas.ts). empresa_id SIEMPRE sale del guard (guard.empresa.id).
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViaticosComprobantes(slug, "ver");
   if (guard.error) return guard.error;
@@ -48,5 +47,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

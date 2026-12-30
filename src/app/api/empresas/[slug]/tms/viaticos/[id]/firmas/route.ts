@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import type { RowDataPacket } from "mysql2";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosAny } from "@/lib/tenant";
@@ -26,7 +25,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * 404 en vez de una lista vacía silenciosa cuando el id no existe o es
  * de otra empresa.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantViaticosAny(slug, "ver");
@@ -55,5 +54,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudieron obtener las firmas." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

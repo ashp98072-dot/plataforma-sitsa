@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { eliminarRegistroVacaciones } from "@/lib/rrhh/vacaciones-eliminar";
@@ -10,7 +9,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * Permiso exigido: RRHH · vacaciones · ELIMINAR (ver/crear/editar no bastan). La empresa sale de la sesión.
  * Elimina el registro y devuelve al saldo, período por período, lo que consumió (detalle FIFO). Una sola transacción.
  */
-async function DELETE_b10(_req: Request, ctx: Ctx) {
+export async function DELETE(_req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "eliminar");
   if (guard.error) return guard.error;
@@ -39,5 +38,3 @@ async function DELETE_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo eliminar el registro. No se modificó nada." }, { status: 500 });
   }
 }
-
-export const DELETE = protegerSaturacion(DELETE_b10);

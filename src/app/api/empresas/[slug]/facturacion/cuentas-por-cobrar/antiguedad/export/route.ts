@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { ErrorAntiguedad, listarAntiguedadParaExportar } from "@/lib/facturacion/antiguedad-cxc";
@@ -9,7 +8,7 @@ import { AccesoFiscalB1, conConsultaFiscalB1 } from "@/lib/contabilidad/autoriza
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** MIL-CXC-ANT-01 — Excel del conjunto FILTRADO exacto (sin paginar). SOLO LECTURA (`facturacion:ver`). */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -36,5 +35,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar el reporte. Intenta nuevamente." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

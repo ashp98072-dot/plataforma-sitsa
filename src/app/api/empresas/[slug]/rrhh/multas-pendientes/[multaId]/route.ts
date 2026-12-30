@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { crearDescuentoDesdeMulta } from "@/lib/multas/backend";
@@ -23,7 +22,7 @@ type Ctx = { params: Promise<{ slug: string; multaId: string }> };
  * existente (requireTenantRrhh) es la forma más pequeña de expresarlo,
  * sin duplicar su lógica ni crear un helper nuevo solo para esto.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   try {
     const { slug, multaId } = await ctx.params;
     const guardCrear = await requireTenantRrhh(slug, "descuentos", "crear");
@@ -40,5 +39,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     );
   } catch (error) { return errorMultas(error); }
 }
-
-export const POST = protegerSaturacion(POST_b10);

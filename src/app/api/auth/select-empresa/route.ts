@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession } from "@/lib/api-guard";
@@ -10,7 +9,7 @@ const schema = z.object({
   destinoRrhh: z.enum(["empleados", "vacaciones", "marcajes", "hub"]).optional(),
 });
 
-async function POST_b10(request: Request) {
+export async function POST(request: Request) {
   const guard = await requireSession();
   if (guard.error) return guard.error;
 
@@ -74,5 +73,3 @@ async function POST_b10(request: Request) {
     redirect,
   });
 }
-
-export const POST = protegerSaturacion(POST_b10);

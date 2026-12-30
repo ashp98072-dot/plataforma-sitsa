@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantViaticosLiquidar } from "@/lib/tenant";
 import { liquidarViatico } from "@/lib/tms/viaticos";
@@ -32,7 +31,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * capturarse, produciendo un 500 sin cuerpo JSON que el frontend no podía
  * parsear. Ver JSDoc de autorizar/route.ts para el detalle completo.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   try {
     const { slug, id } = await ctx.params;
     const guard = await requireTenantViaticosLiquidar(slug, "editar");
@@ -117,5 +116,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo liquidar el viático." }, { status: 500 });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

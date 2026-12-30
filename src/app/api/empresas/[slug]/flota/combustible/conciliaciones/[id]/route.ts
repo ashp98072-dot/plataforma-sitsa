@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 
 import {
@@ -24,7 +23,7 @@ type Ctx = {
  * pero pertenece a otra empresa, devuelve 404 (no 403, para no revelar
  * que el id existe en otro tenant).
  */
-async function GET_b10(
+export async function GET(
   _req: Request,
   ctx: Ctx,
 ) {
@@ -88,5 +87,3 @@ async function GET_b10(
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

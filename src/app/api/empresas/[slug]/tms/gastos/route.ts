@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantGastos } from "@/lib/tenant";
@@ -8,7 +7,7 @@ import { CONFIG_GASTOS, respuestaErroresZod, respuestaFalloOperacion, conCuentaM
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -104,7 +103,7 @@ const schema = z.object({
 /** Cuenta de transferencia móvil: en modo cabecera (sin líneas) se revisa en la cabecera; con líneas, cada línea trae la suya. */
 const schemaConCuenta = conCuentaMovil(schema, "numeroCuentaPago", true, (d) => Array.isArray((d as { lineas?: unknown }).lineas));
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "crear");
   if (guard.error) return guard.error;
@@ -122,6 +121,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/gastos");
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

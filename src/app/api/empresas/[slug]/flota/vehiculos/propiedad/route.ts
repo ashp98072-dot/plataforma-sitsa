@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { requireTenantFlota } from "@/lib/tenant";
@@ -30,8 +29,5 @@ async function escribir(req: Request, ctx: Ctx, crear: boolean) {
     return NextResponse.json({ error: e instanceof ErrorPropiedad ? e.message : status === 400 ? "Revisa los datos del propietario y del vehículo." : "No se guardó la operación. Contacta al administrador." }, { status });
   }
 }
-const POST_b10 = (req: Request, ctx: Ctx) => escribir(req, ctx, true);
-const PATCH_b10 = (req: Request, ctx: Ctx) => escribir(req, ctx, false);
-
-export const POST = protegerSaturacion(POST_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);
+export const POST = (req: Request, ctx: Ctx) => escribir(req, ctx, true);
+export const PATCH = (req: Request, ctx: Ctx) => escribir(req, ctx, false);

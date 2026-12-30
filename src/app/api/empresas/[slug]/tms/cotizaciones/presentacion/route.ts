@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizaciones } from "@/lib/tenant";
 import { obtenerPresentacionComercial } from "@/lib/tms/cotizacion-presentacion";
@@ -14,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * estos textos aunque no tenga acceso administrativo a Ajustes. Guardar los
  * defaults sigue exigiendo cotizaciones_ajustes (ver .../ajustes/presentacion).
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantCotizaciones(slug, "ver");
   if (guard.error) return guard.error;
@@ -22,5 +21,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
   const presentacion = await obtenerPresentacionComercial(guard.empresa.id);
   return NextResponse.json({ presentacion }, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const GET = protegerSaturacion(GET_b10);

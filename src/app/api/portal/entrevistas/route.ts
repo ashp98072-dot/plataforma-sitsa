@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
@@ -11,7 +10,7 @@ import {
  * Igual que el resto del portal: empresaId/empleadoId SIEMPRE salen de la
  * sesión del colaborador, nunca de query/body.
  */
-async function GET_b10() {
+export async function GET() {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -37,7 +36,7 @@ const patchSchema = z.object({
  * entrevistas asignadas — nunca reprogramar fecha ni reasignar a otro
  * entrevistador, eso lo hace RRHH desde el calendario.
  */
-async function PATCH_b10(req: Request) {
+export async function PATCH(req: Request) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -69,6 +68,3 @@ async function PATCH_b10(req: Request) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);

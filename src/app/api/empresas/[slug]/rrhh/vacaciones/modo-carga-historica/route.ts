@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -8,7 +7,7 @@ import { MENSAJE_PREFLIGHT_BLOQUEADO } from "@/lib/rrhh/vacaciones-modo-prefligh
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Modo actual de la empresa (solo lectura). Permiso: RRHH · Vacaciones · ver (el aviso se muestra a quien ve Vacaciones). */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "ver");
   if (guard.error) return guard.error;
@@ -30,7 +29,7 @@ const schema = z.object({ activo: z.boolean(), confirmar: z.literal(true) });
  * ACTIVAR ejecuta antes un PREFLIGHT de solo lectura: si algún colaborador tiene consumo que no puede reconstruirse de forma verificable responde 409 con el resumen y NO cambia
  * la configuración ni audita nada. DESACTIVAR (volver a NORMAL) nunca se bloquea.
  */
-async function PUT_b10(req: Request, ctx: Ctx) {
+export async function PUT(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "configuracion", "editar");
   if (guard.error) return guard.error;
@@ -47,6 +46,3 @@ async function PUT_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo cambiar el modo. No se modificó nada." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PUT = protegerSaturacion(PUT_b10);

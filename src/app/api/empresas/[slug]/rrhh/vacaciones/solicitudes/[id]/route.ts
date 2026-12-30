@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -22,7 +21,7 @@ const schema = z.object({
  * valida que la solicitud siga Pendiente y que haya saldo suficiente en
  * este momento. Rechazar solo cambia el estado, nunca toca saldo.
  */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -60,5 +59,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje });
 }
-
-export const PATCH = protegerSaturacion(PATCH_b10);

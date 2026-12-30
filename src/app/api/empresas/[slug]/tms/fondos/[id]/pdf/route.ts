@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantGastos } from "@/lib/tenant";
 import { generarPdfSolicitudFondoAutorizada } from "@/lib/tms/fondos-solicitud-pdf";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * §6 del ticket) — Pendiente/Rechazada devuelven 400 con un mensaje
  * claro, nunca un PDF "autorizado" a medias.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantGastos(slug, "ver");
   if (guard.error) return guard.error;
@@ -29,5 +28,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     },
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

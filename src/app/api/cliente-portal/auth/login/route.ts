@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { verificarCredencialesCliente } from "@/lib/tms/cliente-usuarios";
@@ -17,7 +16,7 @@ const schema = z.object({
 // respuesta (alcance G del ticket: no filtrar si el email existe).
 const CREDENCIALES_INVALIDAS = "Credenciales inválidas.";
 
-async function POST_b10(request: Request) {
+export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json());
   if (!parsed.success) {
     return NextResponse.json({ error: CREDENCIALES_INVALIDAS }, { status: 400 });
@@ -52,5 +51,3 @@ async function POST_b10(request: Request) {
     redirect,
   });
 }
-
-export const POST = protegerSaturacion(POST_b10);

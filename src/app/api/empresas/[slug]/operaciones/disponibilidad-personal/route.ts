@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
 import { listarDisponibilidadPersonal } from "@/lib/operaciones/disponibilidad-personal";
@@ -17,7 +16,7 @@ const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
  * (requireTenantProgramacionOTms — programacion:ver O tms:ver) — quien
  * puede ver los planes puede ver la disponibilidad de quienes los operan.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -44,5 +43,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

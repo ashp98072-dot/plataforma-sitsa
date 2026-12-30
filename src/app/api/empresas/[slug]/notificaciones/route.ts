@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
 import { sincronizarVacacionesEmpleadosActivos } from "@/lib/rrhh/vacaciones";
@@ -38,7 +37,7 @@ export type NotificacionItem = {
 /**
  * Feed unificado: aprobaciones operativas, alertas de Flota y alertas de RRHH.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenant(slug);
   if (guard.error) return guard.error;
@@ -464,5 +463,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     pendientes: items.filter((i) => i.tipo === "aprobacion").length,
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

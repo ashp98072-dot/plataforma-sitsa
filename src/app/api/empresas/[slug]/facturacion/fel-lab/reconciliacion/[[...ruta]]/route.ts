@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { servicioReconciliacionFiscal } from "@/lib/facturacion/servicio-reconciliacion-fiscal";
@@ -37,8 +36,5 @@ async function manejar(req: Request, ctx: Ctx, metodo: "GET" | "POST") {
     return NextResponse.json({ error: x.status ? x.message : "No se pudo completar la operación.", codigo: x.codigo }, { status: x.status ?? 500, headers: NO_STORE });
   }
 }
-const GET_b10 = (req: Request, ctx: Ctx) => manejar(req, ctx, "GET");
-const POST_b10 = (req: Request, ctx: Ctx) => manejar(req, ctx, "POST");
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);
+export const GET = (req: Request, ctx: Ctx) => manejar(req, ctx, "GET");
+export const POST = (req: Request, ctx: Ctx) => manejar(req, ctx, "POST");

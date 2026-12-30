@@ -1,10 +1,11 @@
 // B10 P0 — Pool REAL de mysql2 con límites diminutos (2 conexiones, cola de 3) saturado a propósito en una base desechable:
 // la saturación se convierte en 503 con Retry-After, otros errores no, las escrituras con clave no duplican al reintentar y la cola se recupera.
 import mysql from "mysql2/promise";
-import { NextResponse } from "next/server";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { conf, habilitado } from "@/lib/contabilidad/consolidacion/base-consolidada";
-import { instrumentarPoolSaturacion, protegerSaturacion } from "./saturacion-http";
+import { instalarProteccionSaturacionHttp, instrumentarPoolSaturacion } from "./saturacion-http";
 
 const d = habilitado ? describe : describe.skip;
 d("B10 P0: saturación real del pool → 503", () => {
@@ -18,14 +19,31 @@ d("B10 P0: saturación real del pool → 503", () => {
   });
   afterAll(async () => { await pool?.end(); if (/^cons_[a-f0-9]+$/.test(db)) await admin.query(`DROP DATABASE IF EXISTS ${db}`); await admin.end(); });
 
-  // Handler de prueba: escribe con clave de idempotencia (INSERT IGNORE) tras una espera dentro de la conexión.
-  const registrar = protegerSaturacion(async (clave: string) => {
-    const c = await pool.getConnection();
-    try { await c.query("SELECT SLEEP(0.15)"); const [r] = await c.query<mysql.ResultSetHeader>("INSERT IGNORE INTO cobros (clave) VALUES (?)", [clave]); return NextResponse.json({ nuevo: r.affectedRows === 1 }, { status: r.affectedRows === 1 ? 201 : 200 }); }
-    finally { c.release(); }
+  // Servidor HTTP real con el hook central; las «rutas» se comportan como Next: un error sin capturar responde 500 vacío.
+  let srv: http.Server, base = "";
+  const json = (res: http.ServerResponse, s: number, o: object) => { res.statusCode = s; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(o)); };
+  beforeAll(async () => {
+    instalarProteccionSaturacionHttp();
+    srv = http.createServer(async (req, res) => {
+      const u = new URL(req.url!, "http://x");
+      try {
+        if (u.pathname === "/api/registrar") {
+          const clave = u.searchParams.get("clave")!;
+          const c = await pool.getConnection();
+          try { await c.query("SELECT SLEEP(0.15)"); const [r] = await c.query<mysql.ResultSetHeader>("INSERT IGNORE INTO cobros (clave) VALUES (?)", [clave]); return json(res, r.affectedRows === 1 ? 201 : 200, { nuevo: r.affectedRows === 1 }); }
+          finally { c.release(); }
+        }
+        if (u.pathname === "/api/error-sql") { await pool.query("SELECT * FROM tabla_que_no_existe"); return json(res, 200, {}); }
+        if (u.pathname === "/api/denegado") {            // sin saturación en curso: una denegación legítima sigue siéndolo
+          return json(res, 403, { error: "Sin permiso" });
+        }
+        json(res, 404, {});
+      } catch { json(res, 500, { error: "Internal" }); }
+    });
+    await new Promise<void>(r => srv.listen(0, "127.0.0.1", r)); base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
   });
-  const otroError = protegerSaturacion(async () => { await pool.query("SELECT * FROM tabla_que_no_existe"); return NextResponse.json({}); });
-
+  afterAll(() => new Promise<void>(r => srv.close(() => r())));
+  const registrar = (clave: string) => fetch(`${base}/api/registrar?clave=${encodeURIComponent(clave)}`);
   it("20 peticiones simultáneas contra 2 conexiones + cola de 3: solo 201/200/503 (jamás 500); los 503 llevan Retry-After y SERVIDOR_SATURADO", async () => {
     const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => registrar(`k-${i}`)));
     const est = rs.map(r => r.status), c = (s: number) => est.filter(x => x === s).length;
@@ -45,7 +63,8 @@ d("B10 P0: saturación real del pool → 503", () => {
     for (const k of claves) expect((await registrar(k)).status).toBe(200);                   // un reintento tardío con la misma clave: «ya existía», no duplica
   });
   it("un error de SQL que NO es saturación sigue propagándose (no se disfraza de 503)", async () => {
-    await expect(otroError()).rejects.toThrow(/tabla_que_no_existe/);
+    const r = await fetch(`${base}/api/error-sql`); expect(r.status).toBe(500);                                  // error de SQL ajeno: 500 propio, NO 503
+    expect((await fetch(`${base}/api/denegado`)).status).toBe(403);
   });
   it("tras la tormenta el pool se recupera: una petición normal responde 201", async () => { expect((await registrar("despues")).status).toBe(201); });
 });

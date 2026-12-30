@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacionOTms } from "@/lib/tenant";
@@ -18,7 +17,7 @@ const fecha = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
  * TMS-PROGRAMACION-LOTE-1 (PR A) — GET: carga la vista previa de "Copiar programación". SOLO LECTURA: no guarda
  * nada. Permiso de lectura de Programación (`programacion:ver`); la empresa sale SIEMPRE de la sesión.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug, "ver");
   if (guard.error) return guard.error;
@@ -49,5 +48,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     throw e;
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizacionesCosteo } from "@/lib/tenant";
 import { obtenerCotizacion } from "@/lib/tms/cotizaciones";
@@ -12,7 +11,7 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
  * (perfil/parámetros/input/resultado snapshot + componentes). Nunca usa la configuración viva. Solo lectura, también con la cotización
  * enviada. Guard: cotizaciones_costeo:ver (el mismo que ya protegía el costeo interno).
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantCotizacionesCosteo(slug, "ver");
   if (guard.error) {
@@ -26,5 +25,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
   const historial = await listarHistorialCosteos(guard.empresa.id, cotizacionId);
   return NextResponse.json({ historial }, { headers: NO_STORE });
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -17,7 +16,7 @@ const schema = z.object({
   notas: z.string().nullable().optional(),
 });
 
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id, lineaId } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "planillas", "editar");
   if (guard.error) return guard.error;
@@ -53,5 +52,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "No se pudo actualizar la línea." }, { status: 409 });
   }
 }
-
-export const PATCH = protegerSaturacion(PATCH_b10);

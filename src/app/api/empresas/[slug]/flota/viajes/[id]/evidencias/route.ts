@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
@@ -28,7 +27,7 @@ const TIPOS: TipoEvidenciaViaje[] = [
   "producto",
 ];
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -104,7 +103,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
   });
 }
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_piloto", "crear");
   if (guard.error) return guard.error;
@@ -277,7 +276,7 @@ async function POST_b10(req: Request, ctx: Ctx) {
 }
 
 /** Solo Admin puede eliminar evidencias de viaje. */
-async function DELETE_b10(req: Request, ctx: Ctx) {
+export async function DELETE(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await requireTenantFlotaAny(
     slug,
@@ -329,7 +328,3 @@ async function DELETE_b10(req: Request, ctx: Ctx) {
   });
   return NextResponse.json({ mensaje: result.mensaje });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);
-export const DELETE = protegerSaturacion(DELETE_b10);

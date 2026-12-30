@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireClientesOFacturacion } from "@/lib/clientes/acceso";
@@ -9,7 +8,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireClientesOFacturacion(slug, "clientes");
   if (guard.error) return guard.error;
@@ -43,7 +42,7 @@ const schema = z.object({
   notas: z.string().optional().nullable(),
 });
 
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireClientesOFacturacion(slug, "clientes", true);
   if (guard.error) return guard.error;
@@ -56,6 +55,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   const cliente = await crearCliente(guard.empresa.id, parsed.data);
   return NextResponse.json({ mensaje: "Cliente creado.", cliente });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

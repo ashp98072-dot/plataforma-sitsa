@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenant } from "@/lib/tenant";
 import { guardarFirmaUsuario, obtenerFirmaUsuario } from "@/lib/firmas/usuario-firmas";
@@ -17,7 +16,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  */
 
 /** GET — estado (no expone la ruta física, solo si existe y cuándo se actualizó). */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenant(slug);
@@ -35,7 +34,7 @@ async function GET_b10(_req: Request, ctx: Ctx) {
 }
 
 /** POST — registra o reemplaza la firma. multipart/form-data: firmaImagen (PNG, obligatorio, máx. 1 MB). */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   try {
     const { slug } = await ctx.params;
     const guard = await requireTenant(slug);
@@ -69,7 +68,7 @@ async function POST_b10(req: Request, ctx: Ctx) {
 }
 
 /** DELETE queda bloqueado deliberadamente: una firma solo puede reemplazarse. */
-async function DELETE_b10(_req: Request, _ctx: Ctx) {
+export async function DELETE(_req: Request, _ctx: Ctx) {
   void _req;
   void _ctx;
   return NextResponse.json(
@@ -77,7 +76,3 @@ async function DELETE_b10(_req: Request, _ctx: Ctx) {
     { status: 405, headers: { Allow: "GET, POST" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);
-export const DELETE = protegerSaturacion(DELETE_b10);

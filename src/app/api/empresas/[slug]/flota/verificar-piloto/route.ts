@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFlota } from "@/lib/tenant";
 import {
@@ -9,7 +8,7 @@ import { buscarEmpleadoPorNombre } from "@/lib/flota/pilotos";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** Verifica si el nombre del piloto existe en empleados RRHH activos. */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFlota(slug, "flota_piloto", "ver");
   if (guard.error) return guard.error;
@@ -43,5 +42,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
       "No está en personal activo de RRHH. Si es externo o en prueba, solicita permiso a Operaciones.",
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);

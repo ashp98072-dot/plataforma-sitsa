@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -15,7 +14,7 @@ const schema = z
  * Revierte (NO borra) una justificación con motivo obligatorio. Permiso `incidencias:editar`. La falta vuelve a mostrarse como
  * «Falta»; el historial queda en la tabla (estado REVERTIDA, quién/cuándo/motivo) y en la bitácora de auditoría.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "incidencias", "editar");
   if (guard.error) return guard.error;
@@ -34,5 +33,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

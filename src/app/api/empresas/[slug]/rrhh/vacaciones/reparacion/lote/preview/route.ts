@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { previsualizarReparacionLote } from "@/lib/rrhh/vacaciones-reparacion-db";
@@ -10,7 +9,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * períodos actuales y propuestos, saldos, consumo preservado, bloqueos, estado (ELEGIBLE / BLOQUEADO / SIN_CAMBIOS) y la huella individual de los
  * elegibles. La empresa sale del slug/sesión. Permiso: RRHH · Vacaciones · editar.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -21,5 +20,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo calcular la vista previa del lote." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

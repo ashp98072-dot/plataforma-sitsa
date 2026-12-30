@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import type { RowDataPacket } from "mysql2";
@@ -16,7 +15,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  *
  * multipart: empleadoId, fecha (YYYY-MM-DD), file
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   let guard = await requireTenantRrhh(slug, "incidencias", "editar");
   if (guard.error) guard = await requireTenantRrhh(slug, "incidencias", "crear");
@@ -61,5 +60,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return NextResponse.json(f.cuerpo, { status: f.status });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

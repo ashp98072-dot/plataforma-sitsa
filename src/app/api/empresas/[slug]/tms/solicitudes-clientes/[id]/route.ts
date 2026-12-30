@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantProgramacion, requireTenantProgramacionOTms } from "@/lib/tenant";
@@ -15,7 +14,7 @@ function parseId(raw: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacionOTms(slug);
   if (guard.error) return guard.error;
@@ -52,7 +51,7 @@ const schema = z.union([
  * si coincide con la versión REAL en la base — un compare-and-swap, no
  * una autoridad por sí sola.
  */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "editar");
   if (guard.error) return guard.error;
@@ -92,6 +91,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
   if (!r.ok) return NextResponse.json({ error: r.mensaje }, { status: r.status });
   return NextResponse.json({ mensaje: "Solicitud rechazada." });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const PATCH = protegerSaturacion(PATCH_b10);

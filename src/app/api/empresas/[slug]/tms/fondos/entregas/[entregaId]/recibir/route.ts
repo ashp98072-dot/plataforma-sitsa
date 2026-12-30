@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantEntregas } from "@/lib/tenant";
 import { confirmarRecepcion } from "@/lib/entregas/entregas";
@@ -8,7 +7,7 @@ import { aDto } from "@/lib/entregas/presentacion";
 type Ctx = { params: Promise<{ slug: string; entregaId: string }> };
 
 /** Confirmar recepción (multipart: `firmaImagen` | `usarFirmaGuardada`, `observaciones`). Firma obligatoria; lo demás lo decide `confirmarRecepcion`. */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   try {
     const { slug, entregaId: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug);
@@ -34,5 +33,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/fondos/entregas/[entregaId]/recibir");
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireClienteSession } from "@/lib/tms/cliente-portal-guard";
 import { obtenerEvidenciasParadaCliente } from "@/lib/tms/cliente-portal-seguimiento";
@@ -11,7 +10,7 @@ type Ctx = { params: Promise<{ id: string; paradaId: string }> };
  * el archivo se pide aparte a la ruta .../[evidenciaId]/archivo, que
  * revalida TODA la cadena de nuevo.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const guard = await requireClienteSession();
   if (guard.error) return guard.error;
   const { session } = guard;
@@ -37,5 +36,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

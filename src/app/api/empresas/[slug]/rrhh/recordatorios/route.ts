@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -21,7 +20,7 @@ const crearSchema = z.object({
  * ?proximos=1 -> solo los no atendidos dentro de su ventana de aviso (dashboard).
  * Sin ese parámetro -> todos (pantalla de administración de recordatorios).
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "recordatorios", "ver");
   if (guard.error) return guard.error;
@@ -44,7 +43,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
  * Crea un recordatorio nuevo (las licencias de conducir NO se crean aquí,
  * se generan automáticamente desde la ficha del empleado).
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "recordatorios", "editar");
   if (guard.error) return guard.error;
@@ -73,6 +72,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   }
   return NextResponse.json({ mensaje: r.mensaje, id: r.id });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

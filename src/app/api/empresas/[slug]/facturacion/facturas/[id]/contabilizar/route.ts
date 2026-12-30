@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { regularizarContabilizacionFactura } from "@/lib/facturacion/contabilizacion";
@@ -10,7 +9,7 @@ type Ctx = { params: Promise<{ slug: string; id: string }> };
  * MIL-CONSOL-20 (laboratorio): regularización EXPLÍCITA de la contabilización de una factura Emitida y certificada que quedó sin asiento.
  * La empresa y el usuario salen de la sesión; la autorización fiscal B1 la exige el adaptador. No acepta cuerpo: nada del cliente es confiable.
  */
-async function POST_b10(_req: Request, ctx: Ctx) {
+export async function POST(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "emitir");
   if (guard.error) return guard.error;
@@ -25,5 +24,3 @@ async function POST_b10(_req: Request, ctx: Ctx) {
     throw e;
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

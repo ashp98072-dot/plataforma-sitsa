@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -11,7 +10,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * empleado (query params opcionales). Reutiliza listarEntregas(), que ya
  * hace el JOIN a inventario_rrhh/empleados para mostrar nombres/códigos.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "inventario", "ver");
   if (guard.error) return guard.error;
@@ -65,7 +64,7 @@ function statusParaEntrega(motivo: string): number {
  * en una sola transacción (ver crearEntrega en inventario.ts). No duplica
  * el motor de descuentos.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "inventario", "editar");
   if (guard.error) return guard.error;
@@ -109,6 +108,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
       : "Entrega registrada (sin cobro).",
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

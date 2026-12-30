@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import { requireTenantFlotaCombustible } from "@/lib/tenant";
@@ -8,7 +7,7 @@ import { absPathFromRelative, contentTypeFor } from "@/lib/uploads";
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
 /** FLOTA-COMBUSTIBLE-1 (Fase 2) — servir la foto del vale para revisión de Operaciones. */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantFlotaCombustible(slug, "ver");
   if (guard.error) return guard.error;
@@ -30,5 +29,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Archivo no encontrado." }, { status: 404 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

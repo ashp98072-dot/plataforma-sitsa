@@ -8,11 +8,11 @@
 | Rama | `claude/novalvion-b10-estabilizacion-final` |
 | **SHA de código (instalar ESTE)** | `112f833d0d38c517a3d93baa4f5cf8991bc310a7` (abreviado `112f833d`) |
 | Commits posteriores | solo documentación (`docs/novalvion/`); no cambian código ni scripts |
-| Esquema sellado | 368 tablas, 181 triggers, 655 FK (sin cambios de esquema respecto a B09) |
+| Esquema sellado | 368 tablas, 181 triggers, 655 FK; huella `1b4139344e39e12b…` (difiere de B09 porque el trigger `trg_mon_emp_upd` de A03 ahora protege también ID y fecha de creación) |
 | Candidatos congelados | `791eec50…` y `d608ef27`: **no se tocan** |
 
 ## 2. Qué incluye B10 (resumen)
-- **Saturación de conexiones:** el pool conserva 15 conexiones y cola de 50; los errores acreditados de saturación se devuelven como **HTTP 503 + `Retry-After`** (nunca 500). 401/403 y cualquier otro error **no** se transforman. El cliente reintenta de forma limitada solo operaciones seguras o con clave de idempotencia (misma clave). Detalle y cifras: `B10-CARGA-HTTP-RESULTADOS.md`.
+- **Saturación de conexiones** (hook central en `instrumentation.ts`, sin modificar rutas): el pool conserva 15 conexiones y cola de 50; los errores acreditados de saturación se devuelven como **HTTP 503 + `Retry-After`** (nunca 500). 401/403 y cualquier otro error **no** se transforman. El cliente reintenta de forma limitada solo operaciones seguras o con clave de idempotencia (misma clave). Detalle y cifras: `B10-CARGA-HTTP-RESULTADOS.md`.
 - **A03 cerrado en laboratorio:** catálogo de monedas por empresa con vigencias: rutas HTTP + pestaña «Monedas de la empresa» en la pantalla de monedas. Usuario de auditoría tomado de la sesión; ID, fecha de creación y demás campos inmutables por trigger; versiones simultáneas serializadas por empresa. No se infieren monedas ni tasas; no se tocan movimientos históricos.
 - **Instalador:** `instalar-candidato.ps1 -ConDatos` ahora deja también el **complemento financiero sintético** (GTQ, roles contables PROVEEDORES/BANCOS/TRANSITO_BANCARIO y reglas SINTÉTICAS de Tesorería en las entidades 10, 11 y 20).
 

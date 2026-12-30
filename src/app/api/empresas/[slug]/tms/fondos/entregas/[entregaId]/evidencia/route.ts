@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { createReadStream, existsSync, statSync } from "fs";
 import { Readable } from "stream";
 import { NextResponse } from "next/server";
@@ -14,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string; entregaId: string }> };
  * endpoint autenticado, que valida sesión + empresa + que la entrega sea de Fondos, y que la ruta guardada pertenezca a la
  * carpeta de ESA empresa (`validarRutaArchivoEmpresa`). Sin evidencia (histórico, firma dibujada, pendiente) => 404.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   try {
     const { slug, entregaId: idRuta } = await ctx.params;
     const guard = await requireTenantEntregas(slug, { aceptaGastosVer: true });
@@ -45,5 +44,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "GET tms/fondos/entregas/[entregaId]/evidencia");
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

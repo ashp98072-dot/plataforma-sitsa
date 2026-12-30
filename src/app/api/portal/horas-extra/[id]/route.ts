@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getColaboradorSession } from "@/lib/rrhh/colaborador-session";
@@ -24,7 +23,7 @@ const patchSchema = z.object({
  * de aprobarHorasExtraSupervisor()/rechazarHorasExtraSupervisor(), no aquí
  * ni en la UI.
  */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const session = await getColaboradorSession();
   if (!session) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
@@ -69,5 +68,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
     mensaje: d.accion === "aprobar" ? "Registro aprobado." : "Registro rechazado.",
   });
 }
-
-export const PATCH = protegerSaturacion(PATCH_b10);

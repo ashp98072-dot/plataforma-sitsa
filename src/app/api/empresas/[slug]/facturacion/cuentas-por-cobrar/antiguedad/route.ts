@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { ErrorAntiguedad, listarAntiguedadCxc } from "@/lib/facturacion/antiguedad-cxc";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * MIL-CXC-ANT-01 — Antigüedad de saldos (desde emisión, NO morosidad). SOLO LECTURA.
  * Permiso: `facturacion:ver`; la empresa sale de la sesión, nunca de la query string.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -33,5 +32,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar el reporte. Intenta nuevamente." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

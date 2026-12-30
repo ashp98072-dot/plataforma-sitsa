@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -20,7 +19,7 @@ const schema = z.object({
  * cae en un período que hoy está Vencido («Registro histórico»), qué períodos consumiría y cuántos días por período, el saldo HISTÓRICO disponible
  * en esa fecha (no el de hoy), el déficit, las advertencias, las superposiciones y las decisiones pendientes. La empresa sale del slug/sesión.
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "ver");
   if (guard.error) return guard.error;
@@ -40,5 +39,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo calcular la vista previa." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantGastos } from "@/lib/tenant";
@@ -16,7 +15,7 @@ const schema = z.object({
  * POST: resincroniza las solicitudes de fondos diarias de UN día y empresa requirente con los viajes y viáticos reales (acción explícita de reparación). Es idempotente: sin
  * diferencias no cambia nada. Permiso de editar Fondos; la empresa y el usuario salen SIEMPRE de la sesión.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantGastos(slug, "editar");
   if (guard.error) return guard.error;
@@ -32,5 +31,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     return respuestaFalloOperacion(error, "POST tms/fondos/diarios/resincronizar");
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

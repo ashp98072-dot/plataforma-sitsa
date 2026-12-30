@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantViajesCerrar } from "@/lib/tenant";
@@ -31,7 +30,7 @@ const bodySchema = z.discriminatedUnion("tipo", [
  * viaje con cerrarViaje / cerrarViajeManual (sin transacción global) y
  * responde { cerrados, omitidos, errores }.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantViajesCerrar(slug, "editar");
   if (guard.error) return guard.error;
@@ -52,5 +51,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   });
   return NextResponse.json(resultado, { headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const POST = protegerSaturacion(POST_b10);

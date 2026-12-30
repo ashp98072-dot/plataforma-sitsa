@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenantRrhh } from "@/lib/tenant";
@@ -12,7 +11,7 @@ const patchSchema = z.object({
 });
 
 /** Fase H1: aprobar/rechazar — exclusivo RRHH, nunca desde el Portal del supervisor. */
-async function PATCH_b10(req: Request, ctx: Ctx) {
+export async function PATCH(req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "horas_extra", "editar");
   if (guard.error) return guard.error;
@@ -41,5 +40,3 @@ async function PATCH_b10(req: Request, ctx: Ctx) {
     mensaje: d.accion === "aprobar" ? "Registro aprobado." : "Registro rechazado.",
   });
 }
-
-export const PATCH = protegerSaturacion(PATCH_b10);

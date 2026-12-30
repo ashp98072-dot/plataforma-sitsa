@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantFacturacion } from "@/lib/tenant";
 import { listarClientesCxc } from "@/lib/facturacion/cuentas-por-cobrar";
@@ -9,7 +8,7 @@ import { filtroEntidadFiscal } from "@/lib/facturacion/filtro-entidad-fiscal";
 type Ctx = { params: Promise<{ slug: string }> };
 
 /** M-2a — índice de clientes con saldo informativo (una fila por cliente × entidad). SOLO LECTURA (`facturacion:ver`). */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantFacturacion(slug, "ver");
   if (guard.error) return guard.error;
@@ -31,5 +30,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo consultar la cartera." }, { status: 503 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

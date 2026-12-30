@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { listarUsuariosEntrevistadores } from "@/lib/rrhh/entrevistas";
@@ -14,7 +13,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Payload mínimo: id/nombre/username/rol — nunca password_hash, salt ni la
  * matriz de permisos completa. Tenant siempre desde guard.empresa.id.
  */
-async function GET_b10(_req: Request, ctx: Ctx) {
+export async function GET(_req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "entrevistas", "ver");
   if (guard.error) return guard.error;
@@ -25,5 +24,3 @@ async function GET_b10(_req: Request, ctx: Ctx) {
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }
-
-export const GET = protegerSaturacion(GET_b10);

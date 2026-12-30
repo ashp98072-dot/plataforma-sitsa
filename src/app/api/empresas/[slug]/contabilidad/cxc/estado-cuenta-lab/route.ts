@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from 'next/server';
 import { requireTenantCxc } from '@/lib/tenant';
 import { ambitoDesdeRequest, errorAmbito } from '@/lib/contabilidad/ambito';
@@ -8,7 +7,7 @@ import { estadoCuentaLab } from '@/lib/contabilidad/cxc/estado-cuenta-lab';
 import { estadoCuentaAExcel } from '@/lib/contabilidad/cxc/estado-cuenta-excel';
 const headers={'Cache-Control':'private, no-store'};
 function fechaValida(valor:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(valor))return false;const d=new Date(`${valor}T00:00:00Z`);return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===valor;}
-async function GET_b10(req:Request,ctx:{params:Promise<{slug:string}>}){
+export async function GET(req:Request,ctx:{params:Promise<{slug:string}>}){
  const g=await requireTenantCxc((await ctx.params).slug,'cxc_cuentas','ver');if(g.error)return g.error;
  try{const entidadId=ambitoDesdeRequest(req,g.session).entidadId,p=new URL(req.url).searchParams,cs=p.getAll('clienteId'),ms=p.getAll('moneda');
   if(cs.length!==1||!/^\d{1,10}$/.test(cs[0])||Number(cs[0])<1||Number(cs[0])>2147483647||ms.length!==1||!['GTQ','USD'].includes(ms[0]))return NextResponse.json({error:'Cliente o moneda inválidos.'},{status:400,headers});
@@ -22,5 +21,3 @@ async function GET_b10(req:Request,ctx:{params:Promise<{slug:string}>}){
   });
  }catch(e){if(e instanceof AccesoFiscalB1)return NextResponse.json({error:e.message},{status:403,headers});return errorAmbito(e)??NextResponse.json({error:'No se pudo consultar el estado de cuenta.'},{status:500,headers});}
 }
-
-export const GET = protegerSaturacion(GET_b10);

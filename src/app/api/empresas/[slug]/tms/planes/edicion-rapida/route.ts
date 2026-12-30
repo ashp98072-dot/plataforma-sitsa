@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantProgramacion } from "@/lib/tenant";
 import { validarEdicionRapidaSchema } from "@/lib/tms/edicion-rapida-schema";
@@ -12,7 +11,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * acepta `empresaId`). 200 = guardado (todo el lote); 409 = los cambios ya no son válidos / lock no obtenido (no se
  * guardó nada); 400 = cuerpo inválido; 500 = error inesperado con rollback total.
  */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantProgramacion(slug, "editar");
   if (guard.error) return guard.error;
@@ -31,5 +30,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
   const { status, ...cuerpoRespuesta } = r.ok ? { status: 200, ...r } : r;
   return NextResponse.json(cuerpoRespuesta, { status, headers: { "Cache-Control": "private, no-store" } });
 }
-
-export const POST = protegerSaturacion(POST_b10);

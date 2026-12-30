@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { readFileSync } from "fs";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2";
@@ -27,7 +26,7 @@ async function guardServiciosOCompras(
   return guard;
 }
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await guardServiciosOCompras(slug, "ver");
   if (guard.error) return guard.error;
@@ -92,7 +91,7 @@ async function GET_b10(req: Request, ctx: Ctx) {
 }
 
 /** Adjuntar factura(s) a un servicio / compra existente. */
-async function POST_b10(req: Request, ctx: Ctx) {
+export async function POST(req: Request, ctx: Ctx) {
   const { slug, id: raw } = await ctx.params;
   const guard = await guardServiciosOCompras(slug, "crear");
   if (guard.error) return guard.error;
@@ -168,6 +167,3 @@ async function POST_b10(req: Request, ctx: Ctx) {
     vehiculoId: Number(existe[0].vehiculo_id),
   });
 }
-
-export const GET = protegerSaturacion(GET_b10);
-export const POST = protegerSaturacion(POST_b10);

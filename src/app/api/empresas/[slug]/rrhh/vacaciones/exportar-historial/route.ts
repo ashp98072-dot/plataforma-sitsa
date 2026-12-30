@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { cargarHistorialActual } from "@/lib/rrhh/vacaciones-historial-actual";
@@ -13,7 +12,7 @@ type Ctx = { params: Promise<{ slug: string }> };
  * Permiso: RRHH · Vacaciones · editar (el archivo incluye DPI). Las vacaciones cuyo tipo no se puede resolver con certeza NO salen
  * en el archivo: se informan en el encabezado `X-Export-Problemas` y, en XLSX, en la hoja «Problemas».
  */
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "vacaciones", "editar");
   if (guard.error) return guard.error;
@@ -49,5 +48,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo generar el historial." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

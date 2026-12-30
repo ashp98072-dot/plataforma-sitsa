@@ -1,11 +1,10 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantCotizaciones } from "@/lib/tenant";
 import { duplicarCotizacion } from "@/lib/tms/cotizaciones";
 
 type Ctx = { params: Promise<{ slug: string; id: string }> };
 
-async function POST_b10(_req: Request, ctx: Ctx) {
+export async function POST(_req: Request, ctx: Ctx) {
   const { slug, id } = await ctx.params;
   const guard = await requireTenantCotizaciones(slug, "crear");
   if (guard.error) return guard.error;
@@ -17,5 +16,3 @@ async function POST_b10(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "No se pudo duplicar la cotización." }, { status: 400 });
   }
 }
-
-export const POST = protegerSaturacion(POST_b10);

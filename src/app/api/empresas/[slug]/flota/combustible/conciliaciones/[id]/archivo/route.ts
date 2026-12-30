@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { existsSync, readFileSync } from "fs";
 import { NextResponse } from "next/server";
 
@@ -40,7 +39,7 @@ const MIME_XLSX =
  * raíz de uploads permitida (rechaza cualquier intento de path
  * traversal). ruta_relativa nunca se expone en la respuesta.
  */
-async function GET_b10(
+export async function GET(
   _req: Request,
   ctx: Ctx,
 ) {
@@ -128,5 +127,3 @@ async function GET_b10(
     );
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);

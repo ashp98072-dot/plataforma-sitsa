@@ -1,4 +1,3 @@
-import { protegerSaturacion } from "@/lib/saturacion-http";
 import { NextResponse } from "next/server";
 import { requireTenantRrhh } from "@/lib/tenant";
 import { listarEmpleados } from "@/lib/rrhh/empleados";
@@ -11,7 +10,7 @@ import {
 
 type Ctx = { params: Promise<{ slug: string }> };
 
-async function GET_b10(req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const guard = await requireTenantRrhh(slug, "empleados", "ver");
   if (guard.error) return guard.error;
@@ -70,5 +69,3 @@ async function GET_b10(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "No se pudo exportar." }, { status: 500 });
   }
 }
-
-export const GET = protegerSaturacion(GET_b10);
