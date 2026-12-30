@@ -95,7 +95,10 @@ export const obtenerExtracto = (a: AmbitoTes, id: number) => leerExtractoTx(getP
 export async function listarExtractos(a: AmbitoTes, f: { cuentaBancariaId?: number } = {}): Promise<Extracto[]> {
   const [r] = await getPool().query<RowDataPacket[]>(`SELECT id FROM tes_extractos WHERE empresa_id=? AND entidad_id=? ${f.cuentaBancariaId ? "AND cuenta_bancaria_id=?" : ""} ORDER BY id DESC LIMIT 200`,
     f.cuentaBancariaId ? [a.empresaId, a.entidadId, f.cuentaBancariaId] : [a.empresaId, a.entidadId]);
-  return Promise.all(r.map(x => leerExtractoTx(getPool(), a, Number(x.id))));
+  // B10: lectura por LOTES pequeños (antes: hasta 200 extractos en paralelo, cada uno con varias consultas, llenaban la cola del pool de 15 conexiones con UN solo usuario). Mismo resultado y mismo orden.
+  const salida: Extracto[] = [];
+  for (let i = 0; i < r.length; i += 4) salida.push(...await Promise.all(r.slice(i, i + 4).map(x => leerExtractoTx(getPool(), a, Number(x.id)))));
+  return salida;
 }
 export async function listarLineas(a: AmbitoTes, extractoId: number, f: { estado?: string } = {}): Promise<Linea[]> {
   if (f.estado && f.estado !== "PENDIENTE" && f.estado !== "CONCILIADA") throw new ErrorTes("Estado inválido.", 400, "CAMPO_INVALIDO");
