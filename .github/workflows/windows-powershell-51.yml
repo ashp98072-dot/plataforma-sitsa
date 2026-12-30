@@ -82,7 +82,7 @@ jobs:
           # Los datos sinteticos de los recorridos quedaron cargados por el instalador (sin pasos manuales)
           $mdb = Join-Path $env:MARIADB_BIN 'mariadb.exe'
           foreach ($q in @(@('SELECT COUNT(*) FROM empresas', 2), @('SELECT COUNT(*) FROM cont_entidades', 3), @('SELECT COUNT(*) FROM cont_monedas', 1), @('SELECT COUNT(*) FROM cont_reglas', 2), @('SELECT COUNT(*) FROM cont_cuentas_rol', 1), @('SELECT COUNT(*) FROM usuarios', 5))) {
-            $n = [int](& $mdb -h127.0.0.1 -P $env:PUERTO_DB -uroot -N -B hom_sintetico -e $q[0])
+            $n = [int](@(& $mdb -h127.0.0.1 -P $env:PUERTO_DB -uroot -N -B hom_sintetico -e $q[0] 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\d+$' })[-1])
             Write-Host ($q[0] + ' = ' + $n)
             if ($n -lt $q[1]) { throw ('Semilla incompleta: ' + $q[0] + ' = ' + $n) }
           }
