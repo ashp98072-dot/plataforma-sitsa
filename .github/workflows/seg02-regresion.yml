@@ -1,0 +1,51 @@
+name: SEG-02 regresión del parche de producción
+on:
+  push:
+    branches: ['claude/novalvion-seg02-ci']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regresion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: '%'
+        ports:
+          - 3407:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+      - name: El parche solo toca package.json y package-lock.json respecto de 8266dac0
+        run: |
+          git diff --name-status 8266dac0c7656b0e60a2fd39d9b251465f2b7bbf HEAD -- . ':(exclude).github/workflows/seg02-regresion.yml' | tee "$RUNNER_TEMP/dif.txt"
+          test "$(cut -f2 "$RUNNER_TEMP/dif.txt" | sort | tr '\n' ' ')" = "package-lock.json package.json " || { echo "ERROR: el parche toca más archivos"; exit 1; }
+      - run: npm ci --no-audit --no-fund
+      - name: npm audit (todo y producción)
+        run: |
+          npm audit --json | node -e "const d=JSON.parse(require('fs').readFileSync(0));console.log('AUDIT',JSON.stringify(d.metadata.vulnerabilities));process.exit(d.metadata.vulnerabilities.total?1:0)"
+          npm audit --omit=dev --json | node -e "const d=JSON.parse(require('fs').readFileSync(0));console.log('AUDIT_PROD',JSON.stringify(d.metadata.vulnerabilities));process.exit(d.metadata.vulnerabilities.total?1:0)"
+      - run: npx tsc --noEmit --incremental false
+      - run: NODE_ENV=production npm run build
+      - name: Suite vitest completa (MariaDB 11.8.9 desechable en 3407)
+        env:
+          LIQ_TEST_DB_PORT: '3407'
+        run: npx vitest run 2>&1 | tail -60
+      - name: Paquete Hostinger
+        run: |
+          npm run pack:hostinger 2>&1 | tail -15
+          ls -la dist-hostinger 2>/dev/null | head
+      - name: Árbol efectivo (duplicados anidados)
+        run: npm ls next mysql2 vite ws cross-spawn unzipper zod semver minimatch flatted js-yaml sharp uuid --all 2>&1 | grep -E "next@|mysql2@|vite@|ws@|cross-spawn@|unzipper@|zod@|semver@|minimatch@|flatted@|js-yaml@|sharp@|uuid@" | sed 's/^[^a-z@]*//' | sort | uniq -c
