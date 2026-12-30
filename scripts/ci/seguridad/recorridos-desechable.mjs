@@ -20,7 +20,7 @@ const login = async (username, password) => { const r = await http("/api/auth/lo
 const admin = await mysql.createConnection({ host: "127.0.0.1", port: PUERTO_DB, user: "root", password: "", multipleStatements: true });
 try {
   console.log(`node=${process.version} base_desechable=${DB}`);
-  assert.match(process.version, /^v22\./, "se exige Node 22");
+  assert.match(process.version, new RegExp(`^v${process.env.SEG03_NODE_MAJOR ?? "22"}\\.`), `se exige Node ${process.env.SEG03_NODE_MAJOR ?? "22"}`);
   // Esquema mínimo de autenticación/autorización (el `schema.sql` completo no se aplica limpio en MariaDB 11.8, por lo que no se usa `db:init`).
   const hash = (pw, salt) => crypto.createHash("sha256").update(salt + pw, "utf8").digest("hex");
   await admin.query(`CREATE DATABASE \`${DB}\` CHARACTER SET utf8mb4`); await admin.query(`USE \`${DB}\``);

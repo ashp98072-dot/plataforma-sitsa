@@ -145,3 +145,56 @@ jobs:
           sha256sum package-lock.json
       - uses: actions/upload-artifact@v4.6.2
         with: { name: seg03-paquete-hostinger, path: 'dist-hostinger/plataforma-sitsa.zip', retention-days: 14 }
+
+  node20-hostinger:
+    # Hostinger compila y ejecuta con Node 20 (hosting_get-deployment: node_version 20). Se prueba el mínimo del campo engines (20.19.0) y el último 20.x.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20.19.0', '20.x']
+    services:
+      mariadb:
+        image: mariadb:11.8.9
+        env: { MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1', MARIADB_ROOT_HOST: '%' }
+        ports: ['3407:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node -v && npm -v
+      - name: Árbol base desplegado (8266dac0) en un directorio aparte
+        run: git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: ${{ runner.temp }}/base
+      - run: NODE_ENV=production npm run build
+      - name: XLSX / unzipper con Node 20 (Zip Slip debe quedar bloqueado)
+        run: node scripts/ci/seguridad/xlsx-unzipper.mjs --esperar-zipslip=bloqueado
+      - name: Recorridos sobre el build optimizado con Node 20
+        env: { SEG03_DB_PORT: '3407', SEG03_NODE_MAJOR: '20' }
+        run: node scripts/ci/seguridad/recorridos-desechable.mjs
+      - name: vitest completo — BASE con Node 20
+        working-directory: ${{ runner.temp }}/base
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.out" 2>&1
+          echo "CODIGO_VITEST_BASE=$?"
+          set -e
+          test -s "$RUNNER_TEMP/base.json"
+      - name: vitest completo — PARCHE con Node 20
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/parche.json" > "$RUNNER_TEMP/parche.out" 2>&1
+          echo "CODIGO_VITEST_PARCHE=$?"
+          set -e
+          test -s "$RUNNER_TEMP/parche.json"
+      - name: Comparación exacta base vs parche (Node 20)
+        run: node scripts/ci/seguridad/comparar-vitest.mjs "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/parche.json" "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
