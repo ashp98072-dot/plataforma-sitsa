@@ -24,14 +24,14 @@
     "dotenv": "^17.4.2",
     "exceljs": "^4.4.0",
     "jose": "^6.2.8",
-    "mysql2": "^3.23.2",
-    "next": "16.4.6",
+    "mysql2": "^3.27.0",
+    "next": "16.5.3",
     "pdf-lib": "1.17.1",
     "pdfkit": "^0.19.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "sharp": "0.35.5",
-    "zod": "^4.4.3"
+    "sharp": "0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -40,7 +40,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.3",
     "fake-indexeddb": "^6.2.7",
     "happy-dom": "21.0.4",
     "tailwindcss": "^4",
@@ -49,10 +49,18 @@
   },
   "overrides": {
     "exceljs": {
-      "uuid": "^11.1.1"
+      "uuid": "^11.1.1",
+      "unzipper": "^0.12.5"
     },
-    "vitest": {
-      "vite": "8.2.4"
+    "vite": "8.2.6",
+    "ws": "^8.23.4",
+    "cross-spawn": "^7.1.2",
+    "flatted": "^3.6.1",
+    "js-yaml": "^4.3.3",
+    "typescript-eslint": "^8.79.0",
+    "@typescript-eslint/parser": "^8.79.0",
+    "sharp": {
+      "semver": "^7.8.6"
     }
   }
 }
