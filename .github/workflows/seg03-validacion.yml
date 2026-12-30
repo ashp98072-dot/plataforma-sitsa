@@ -198,3 +198,62 @@ jobs:
           test -s "$RUNNER_TEMP/parche.json"
       - name: Comparación exacta base vs parche (Node 20)
         run: node scripts/ci/seguridad/comparar-vitest.mjs "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/parche.json" "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
+
+  mariadb-produccion:
+    # SEG-04: entorno equivalente a producción (confirmado por Walter): MariaDB 12.3.4, sql_mode NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION, Node 20.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20.19.0', '20.x']
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '${{ matrix.node }}' }
+      - name: MariaDB 12.3.4 desechable con el sql_mode de producción
+        run: |
+          docker run -d --name mdb -p 3407:3306 -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_ROOT_HOST=% mariadb:12.3.4 --sql-mode=NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION --max-connections=400
+          for i in $(seq 1 60); do docker exec mdb healthcheck.sh --connect --innodb_initialized && break; sleep 3; done
+          docker exec mdb mariadb -uroot -e "SELECT VERSION(), @@global.sql_mode"
+      - run: node -v && npm -v
+      - name: Árbol base desplegado (8266dac0)
+        run: git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: ${{ runner.temp }}/base
+      - name: Batería mysql2 ↔ MariaDB — BASE (mysql2 3.23.2)
+        env: { SEG04_DB_PORT: '3407', EXPECT_VERSION: '12.3.4', EXPECT_SQL_MODE: 'NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION' }
+        run: |
+          cp scripts/ci/seguridad/mysql2-compat.mjs "$RUNNER_TEMP/base/mysql2-compat.mjs"
+          cd "$RUNNER_TEMP/base" && SALIDA="$RUNNER_TEMP/compat-base.json" node mysql2-compat.mjs
+      - name: Batería mysql2 ↔ MariaDB — PARCHE (mysql2 3.27.0)
+        env: { SEG04_DB_PORT: '3407', EXPECT_VERSION: '12.3.4', EXPECT_SQL_MODE: 'NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION' }
+        run: SALIDA="$RUNNER_TEMP/compat-parche.json" node scripts/ci/seguridad/mysql2-compat.mjs
+      - name: Comparación exacta de resultados base vs parche
+        run: |
+          jq -S .pruebas "$RUNNER_TEMP/compat-base.json" > "$RUNNER_TEMP/cb.json"; jq -S .pruebas "$RUNNER_TEMP/compat-parche.json" > "$RUNNER_TEMP/cp.json"
+          diff "$RUNNER_TEMP/cb.json" "$RUNNER_TEMP/cp.json" && echo "COMPAT_DIFERENCIAS=0"
+      - run: NODE_ENV=production npm run build
+      - name: Recorridos (autenticación, permisos, aislamiento) sobre el build con MariaDB 12.3.4
+        env: { SEG03_DB_PORT: '3407', SEG03_NODE_MAJOR: '20' }
+        run: node scripts/ci/seguridad/recorridos-desechable.mjs
+      - name: vitest completo — BASE
+        working-directory: ${{ runner.temp }}/base
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.out" 2>&1
+          echo "CODIGO_VITEST_BASE=$?"; set -e; test -s "$RUNNER_TEMP/base.json"
+      - name: vitest completo — PARCHE
+        env: { LIQ_TEST_DB_PORT: '3407' }
+        run: |
+          set +e
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/parche.json" > "$RUNNER_TEMP/parche.out" 2>&1
+          echo "CODIGO_VITEST_PARCHE=$?"; set -e; test -s "$RUNNER_TEMP/parche.json"
+      - name: Comparación exacta vitest base vs parche
+        run: node scripts/ci/seguridad/comparar-vitest.mjs "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/parche.json" "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: 'seg04-mariadb-${{ matrix.node }}', path: '${{ runner.temp }}/*.json' }
