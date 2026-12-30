@@ -257,3 +257,30 @@ jobs:
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with: { name: 'seg04-mariadb-${{ matrix.node }}', path: '${{ runner.temp }}/*.json' }
+
+  memoria-build:
+    # SEG-04: el build de Node 20.x se quedó sin memoria en un runner (tipado, heap ≈2 GB). Se compara base vs parche con las mismas condiciones.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@v4.4.0
+        with: { node-version: '20.x' }
+      - run: node -v; free -m; nproc; node -e "console.log('heap_limit_MB', Math.round(require('v8').getHeapStatistics().heap_size_limit/1048576))"
+      - run: git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: ${{ runner.temp }}/base
+      - name: Build alternado base/parche (3 rondas), pico de memoria y resultado
+        run: |
+          for r in 1 2 3; do
+            for arbol in base parche; do
+              d="$GITHUB_WORKSPACE"; [ "$arbol" = base ] && d="$RUNNER_TEMP/base"
+              rm -rf "$d/.next"
+              set +e
+              ( cd "$d" && NODE_ENV=production /usr/bin/time -v -o "$RUNNER_TEMP/t.txt" npm run build > "$RUNNER_TEMP/b.out" 2>&1 ); c=$?
+              set -e
+              echo "MEMORIA ronda=$r arbol=$arbol salida=$c pico_RSS_MB=$(( $(grep 'Maximum resident' "$RUNNER_TEMP/t.txt" | awk '{print $NF}') / 1024 )) $(grep -E 'Elapsed' "$RUNNER_TEMP/t.txt" | sed 's/.*): //') $(grep -c 'heap out of memory' "$RUNNER_TEMP/b.out") OOM"
+            done
+          done
