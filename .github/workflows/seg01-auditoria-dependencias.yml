@@ -1,5 +1,8 @@
 name: SEG-01 auditoría de dependencias (solo lectura)
 on:
+  push:
+    branches: ['claude/novalvion-seg01-dependencias']
+    paths: ['package.json','package-lock.json','scripts/ci/seguridad/**','.github/workflows/seg01-auditoria-dependencias.yml']
   workflow_dispatch:
     inputs:
       ref_comparar:
@@ -33,9 +36,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/seguridad/avisos-github.mjs package-lock.json --json="$RUNNER_TEMP/avisos.json"
       - name: GitHub Advisory Database contra el lockfile de la referencia a comparar
-        if: ${{ inputs.ref_comparar != '' }}
+        if: ${{ github.event_name == 'push' || inputs.ref_comparar != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git show "${{ inputs.ref_comparar }}:package-lock.json" > "$RUNNER_TEMP/lock-ref.json"
+          REF="${{ inputs.ref_comparar }}"; REF="${REF:-origin/main}"; git show "$REF:package-lock.json" > "$RUNNER_TEMP/lock-ref.json"
           node scripts/ci/seguridad/avisos-github.mjs "$RUNNER_TEMP/lock-ref.json"
