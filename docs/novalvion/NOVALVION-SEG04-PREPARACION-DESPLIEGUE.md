@@ -22,10 +22,9 @@ Parche: PR #720 (borrador) · rama `claude/novalvion-seg02-parche-produccion` ·
 
 SEG-03 validó build y recorridos con Node 22.23.5. Producción compila y ejecuta con **Node 20**. `engines` exige `^20.19.0 || ^22.12.0 || >=24`. Next 16.5.3, sharp 0.35.6, mysql2 3.27.0 y vite 8.2.6 declaran compatibilidad con Node 20 (≥20.19), pero eso no sustituye la prueba. Se agregó el job `node20-hostinger` (commit `6bb71b0c`, solo workflow en la rama de validación) que repite con Node 20.19.0 y 20.x: build optimizado, XLSX/unzipper (Zip Slip bloqueado), recorridos y comparación exacta vitest base vs parche. Resultado: ver §8.
 
-## 3. Base de datos (limitación)
+## 3. Base de datos de producción (confirmada por Walter, consulta de solo lectura)
 
-La API de Hostinger no expone versión del servidor ni `sql_mode`; la única vía es una consulta directa, que requiere credenciales o shell en producción y no se hizo (restricción: no tocar BD; no exponer secretos). **Pendiente de confirmar por Walter** (solo lectura, desde phpMyAdmin/hPanel): `SELECT VERSION(), @@sql_mode;`.
-Evidencia indirecta: el parche solo sube `mysql2` 3.x→3.27.0 (misma línea mayor); no cambia SQL ni el esquema. Suite completa contra MariaDB 11.8.9 (CI) y 10.11 (local) sin diferencias base vs parche. Riesgo residual: un servidor/`sql_mode` no representados por esas versiones. Mitigación: post-chequeo de §5 y reversión de §6.
+`VERSION()` = `12.3.4-MariaDB-log`; `@@sql_mode` = `NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION` (modo NO estricto: trunca/ajusta valores con aviso en lugar de fallar). Detalle de la validación en §9.
 
 ## 4. Auditoría de dependencias previa al despliegue
 
@@ -88,3 +87,38 @@ Ejecución 52790679192 (SHA de validación `6bb71b0c`, parche `97e73c1f`), 2026-
 Nivel de evidencia: VERIFICADO TÉCNICAMENTE (CI, BD desechable). No PROBADO en producción. No APROBADO PARA PRODUCCIÓN hasta autorización de Walter.
 
 Pendientes que no puede cerrar Claude: versión/`sql_mode` reales de la BD de producción (§3); logs de acceso HTTP (§7); respaldo manual inmediato previo (§5).
+
+## 9. Compatibilidad con MariaDB 12.3.4 + sql_mode de producción + Node 20 (SEG-04, confirmación de infraestructura)
+
+Entorno desechable en CI (ejecución 52807941878, SHA de validación `7da4a2ee`; imagen oficial `mariadb:12.3.4` con `--sql-mode=NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION`, versión exacta verificada por la propia batería). Sin datos ni credenciales reales; usuario y base efímeros.
+
+Batería `scripts/ci/seguridad/mysql2-compat.mjs` (18 pruebas, misma configuración de pool que `src/lib/db.ts`), ejecutada con mysql2 de la base (3.23.2) y del parche (3.27.0) y comparada byte a byte:
+conexión y autenticación con contraseña (y rechazo de contraseña errónea), permisos (sin acceso a `mysql.*`), consultas parametrizadas `query` y `execute` (cadenas con comillas, `DROP`, emoji, `IN (?)`), multi-sentencia deshabilitada, inyección por parámetro inocua, transacciones (commit, rollback, rollback por error a mitad, savepoint), bloqueo `FOR UPDATE` con timeout, deadlock (errno 1213, una víctima), integridad (FK, UNIQUE, NOT NULL, borrado de padre), tipos (DECIMAL como cadena, BIGINT sin pérdida, DATE/DATETIME en zona local, JSON, BLOB, utf8mb4), truncamiento en modo no estricto, concurrencia 60 sobre pool de 15, recuperación tras `KILL CONNECTION`, `KILL QUERY`, zona horaria.
+
+| Prueba | Node 20.19.0 | Node 20.x (20.20.2) |
+|---|---|---|
+| Batería mysql2 base y parche | 18/18 y 18/18, **0 diferencias** | 18/18 y 18/18, **0 diferencias** |
+| Recorridos (auth, permisos, aislamiento) sobre build optimizado | 14/14 | no ejecutado (ver abajo) |
+| vitest completo base vs parche | 111 fallos comunes, 1 354 omitidas comunes, **0 diferencias** | no ejecutado (ver abajo) |
+
+Los 111 fallos comunes son preexistentes (idénticos en la base desplegada; ya documentados: dependen del historial git completo, esquema, etc.).
+Réplica local previa (MariaDB 10.11 con el mismo sql_mode): batería idéntica en 3 ejecuciones alternadas base/parche.
+
+Nota sobre un hecho observado, no regresión: el único resultado fuera de lo esperado fue el error de conexión tras `KILL CONNECTION`, que aparece como `EPIPE` o «closed state» según una carrera de tiempos, igual en base y parche (la prueba se normalizó a `fatal=true`).
+
+### Memoria del build en Node 20.x
+En el job `mariadb-produccion (20.x)` el build se quedó sin memoria 2 de 2 veces (heap ≈2 GB durante el tipado); en `node20-hostinger (20.x)` y `mariadb-produccion (20.19.0)` pasó. Para descartar regresión se midió el build alternado base/parche, 3 rondas, en el mismo runner (límite de heap 4 144 MB):
+
+| Árbol | Pico RSS | Tiempo | OOM |
+|---|---|---|---|
+| Base (Next 16.4.6) | 3 589 / 3 397 / 3 358 MB | 1:45 / 1:42 / 1:45 | 0/3 |
+| Parche (Next 16.5.3) | 2 595 / 2 588 / 2 578 MB | 1:29 / 1:27 / 1:30 | 0/3 |
+
+El parche usa ≈ 0.8 GB **menos** y es ≈ 15 s más rápido; el fallo aislado es una limitación del runner en ese job, no del parche. Riesgo residual: el límite de memoria del build en Hostinger es desconocido; como el parche consume menos que la base (que ya compila allí), no se espera problema.
+
+### Limitaciones
+- El servidor de producción es `…-log` de Hostinger (puede tener configuración distinta: `innodb_*`, `max_connections`, límites por usuario); la imagen oficial solo reproduce versión y `sql_mode`.
+- Los recorridos usan un esquema mínimo de autenticación (el `schema.sql` completo no se aplica limpio en MariaDB); la integridad de datos de negocio se cubre con las suites y la batería, no con datos reales.
+- Sin datos reales ni pruebas en producción.
+
+Dictamen: **compatible** (ver informe).
