@@ -81,3 +81,8 @@ Arranque auténtico (artefacto, verificador, latido, banner), aislamiento por em
 
 ## 9. Recomendación
 Adoptar SEG-01 antes de cualquier despliegue de B10 (Next 16.5.3 es obligatorio por los avisos del 15-dic). Si hay producción activa sobre `main`, aplicar primero el parche independiente de §8.1 tras confirmar el SHA desplegado y el listado de Hostinger.
+
+## 10. Actualización posterior a SEG-02 (flatted y js-yaml)
+Dirección Técnica detectó dos dependencias sin actualizar en el lockfile de SEG-01: `js-yaml` 4.3.2 y `flatted` 3.4.4 (avisos de Hostinger que `npm audit` no listaba). Se añadieron overrides `js-yaml ^4.3.3` y `flatted ^3.6.1` → resueltos 4.3.3 y 3.6.1; `npm audit` 0/0.
+**SHA final de SEG-01: `9c6e0e6ec480e214e4aae1cbdfe03da20caa76b3`** (código; los commits posteriores son documentación). CI: amplia 52771240886 (16/17, solo `historial-completo-compras` rojo por diseño), CxC 52771247127, homologación 52771251250, paquete 52771255333, Windows PS5.1 52771259473 y carga B10 52771263389: success; auditoría 52771241926: success.
+Ver `NOVALVION-SEG02-PARCHE-PRODUCCION.md` para la matriz de los 38 avisos de Hostinger.
