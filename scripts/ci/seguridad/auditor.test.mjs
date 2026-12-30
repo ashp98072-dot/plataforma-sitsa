@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extraerPaquetes, analizarRango, enRango, evaluar, aplicarExcepciones, codigoSalida, contrastar } from "./auditor.mjs";
+import { extraerPaquetes, analizarRango, enRango, evaluar, aplicarExcepciones, codigoSalida, contrastar, avisoDesdeOsv } from "./auditor.mjs";
 
 const lock = (m) => ({ packages: { "": {}, ...Object.fromEntries(Object.entries(m).map(([ruta, version]) => [`node_modules/${ruta}`, { version }])) } });
 const aviso = (extra = {}) => ({ ghsa_id: "GHSA-test-0001-aaaa", severity: "high", summary: "x", vulnerabilities: [{ package: { name: "minimatch" }, vulnerable_version_range: ">= 7.0.0, < 11.0.1", first_patched_version: "11.0.1" }], ...extra });
@@ -92,4 +92,12 @@ test("sin aviso oficial: con varias líneas mayores instaladas no se da por corr
   assert.equal(contrastar(e, new Map(), parche, parche)[0].estado, "SIN_VERIFICAR");
   const uno = extraerPaquetes(lock({ semver: "7.8.6" }));
   assert.match(contrastar(e, new Map(), uno, uno)[0].estado, /^CORREGIDO/);
+});
+
+test("OSV: los eventos introduced/fixed/last_affected se convierten en rangos evaluables", () => {
+  const osv = { id: "GHSA-osv-0001", affected: [{ package: { ecosystem: "npm", name: "mysql2" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "3.26.0" }, { introduced: "4.0.0" }, { last_affected: "4.1.0" }] }] }, { package: { ecosystem: "PyPI", name: "mysql2" }, ranges: [] }] };
+  const a = avisoDesdeOsv(osv, "mysql2");
+  assert.deepEqual(a.vulnerabilities.map((v) => v.vulnerable_version_range), [">= 0, < 3.26.0", ">= 4.0.0, <= 4.1.0"]);
+  const h = (v) => evaluar(extraerPaquetes(lock({ mysql2: v })), [a]).length;
+  assert.deepEqual([h("3.23.2"), h("3.26.0"), h("3.27.0"), h("4.0.5"), h("4.2.0")], [1, 0, 0, 1, 0]);
 });

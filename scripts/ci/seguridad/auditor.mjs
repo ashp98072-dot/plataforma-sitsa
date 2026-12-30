@@ -97,3 +97,22 @@ export function contrastar(entradas, avisosPorGhsa, paquetesBase, paquetesParche
     return { ghsa: e.vulnerability_id, paquete: e.package_name, hostinger_instalada: e.installed_version, hostinger_corregida: e.fix_version, detectado_en_base: aviso ? antes.length > 0 : null, versiones_parche: instaladasParche, aviso_oficial: !!aviso, estado };
   });
 }
+
+/** Convierte un registro OSV (api.osv.dev) en un aviso con el mismo formato que usa `evaluar` (rangos SEMVER/ECOSYSTEM de npm). */
+export function avisoDesdeOsv(osv, nombrePaquete) {
+  const vulnerabilities = [];
+  for (const a of osv.affected ?? []) {
+    if (a.package?.ecosystem !== "npm" || a.package?.name !== nombrePaquete) continue;
+    for (const r of a.ranges ?? []) {
+      if (!["SEMVER", "ECOSYSTEM"].includes(r.type)) continue;
+      let desde = null;
+      for (const ev of r.events ?? []) {
+        if (ev.introduced !== undefined) desde = ev.introduced;
+        else if (ev.fixed !== undefined) { vulnerabilities.push({ package: { name: nombrePaquete }, vulnerable_version_range: `>= ${desde ?? "0"}, < ${ev.fixed}`, first_patched_version: ev.fixed }); desde = null; }
+        else if (ev.last_affected !== undefined) { vulnerabilities.push({ package: { name: nombrePaquete }, vulnerable_version_range: `>= ${desde ?? "0"}, <= ${ev.last_affected}`, first_patched_version: null }); desde = null; }
+      }
+      if (desde !== null) vulnerabilities.push({ package: { name: nombrePaquete }, vulnerable_version_range: `>= ${desde}`, first_patched_version: null });
+    }
+  }
+  return { ghsa_id: osv.id, severity: osv.database_specific?.severity?.toLowerCase?.() ?? "unknown", summary: osv.summary ?? "", vulnerabilities, fuente: "osv" };
+}
